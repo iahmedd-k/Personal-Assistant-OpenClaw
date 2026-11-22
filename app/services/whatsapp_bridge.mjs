@@ -293,11 +293,22 @@ async function startWhatsAppBridge() {
         continue; // Ignore status broadcasts and WhatsApp groups
       }
 
-      const isFromOwner = allowedOwnerIds.has(remoteCleanNumber) || isConnectedAccount;
+      const candidateSenders = [
+        remoteCleanNumber,
+        normalizeWhatsAppId(msg.key?.senderPn),
+        normalizeWhatsAppId(msg.key?.participantPn),
+        normalizeWhatsAppId(msg.key?.participant),
+        normalizeWhatsAppId(msg.key?.senderLid),
+        normalizeWhatsAppId(msg.key?.participantLid),
+      ].filter(Boolean);
+
+      const isFromOwner = candidateSenders.some((id) => allowedOwnerIds.has(id)) || isConnectedAccount;
 
       // Only respond to configured owner IDs, never strangers or other contacts.
       if (!isFromOwner) {
-        console.log('[WhatsApp] Ignored message from a non-owner sender.');
+        console.log(
+          `[WhatsApp] Ignored message from a non-owner sender (remoteJid=${remoteJid}, candidates=${candidateSenders.join(',')}).`,
+        );
         continue;
       }
       processedMessageIds.add(msgId);
@@ -320,13 +331,18 @@ async function startWhatsAppBridge() {
 
       // Forward to FastAPI Groq Webhook
       try {
+        const ownerPhone = (process.env.WHATSAPP_PHONE_NUMBER || '').replace(/[^0-9]/g, '') || '923199463096';
+        const senderPayload = candidateSenders.includes(ownerPhone)
+          ? `+${ownerPhone}`
+          : `+${candidateSenders[0] || remoteCleanNumber}`;
+
         const webhookUrl = `http://127.0.0.1:${webApiPort}/api/whatsapp/webhook`;
         const processingStartedAt = Date.now();
         const res = await fetch(webhookUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            sender: `+${remoteCleanNumber}`,
+            sender: senderPayload,
             message: text,
             message_id: msgId
           })
@@ -354,7 +370,7 @@ async function startWhatsAppBridge() {
             }
           }
           console.log(
-            `[WhatsApp] Reply delivered (processing ${processingTimeMs} ms; send ${Date.now() - sendStartedAt} ms).`,
+            `[WhatsApp] Reply delivered to ${remoteJid} (processing ${processingTimeMs} ms; send ${Date.now() - sendStartedAt} ms).`,
           );
         } else {
           console.warn('Assistant webhook returned no reply text.');

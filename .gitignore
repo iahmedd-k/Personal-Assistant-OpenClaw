@@ -9,6 +9,8 @@ data/whatsapp_auth_relink/
 data/whatsapp_bridge.pid
 data/whatsapp_state.json
 data/whatsapp_processed_messages.json
+*.png
+
 data/gmail_cookies.json
 chat.txt
 *.log
