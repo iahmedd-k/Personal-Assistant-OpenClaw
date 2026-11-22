@@ -352,22 +352,17 @@ class GroqService:
                 task = memory_service.add_task(title=title.strip(), due_date=due_date_val, priority=priority)
             except ValueError as exc:
                 return f"Couldn't save that task: {exc}"
-            sheet_note = (
-                "Google Sheets sync complete."
-                if task.get("synced_to_sheet")
-                else "Saved locally; Google Sheets sync is not configured or failed."
-            )
             if task.get("due_date"):
                 return (
                     f"✅ **Task Added:**\n"
                     f"• Task: *{task['title']}* (ID #{task['id']})\n"
                     f"• Deadline: *{task['due_date']}*\n"
                     f"• Priority: *{task['priority'].capitalize()}*\n"
-                    f"{sheet_note} Automatic reminders are not enabled."
+                    "Automatic reminders are not enabled."
                 )
             return (
                 f"📝 **Task Registered:** *{task['title']}* (ID #{task['id']})\n"
-                f"{sheet_note}\n\n"
+                "\n"
                 f"⏰ What is the exact deadline? (e.g. *Tomorrow 5 PM*, *Friday*, or say *'none'* if no deadline)"
             )
         if intent == "add_expense":
@@ -502,17 +497,12 @@ class GroqService:
             if pending_task:
                 updated = memory_service.update_task_deadline(pending_task["id"], due_date_str)
                 if updated:
-                    sheet_note = (
-                        "Google Sheets sync complete."
-                        if updated.get("synced_to_sheet")
-                        else "Saved locally; Google Sheets sync is not configured or failed."
-                    )
                     return (
                         f"⏰ **Deadline Set for Task #{updated['id']}:**\n"
                         f"• Task: *{updated['title']}*\n"
                         f"• Deadline: *{updated['due_date']}*\n"
                         f"• Priority: *{updated['priority'].capitalize()}*\n"
-                        f"{sheet_note} Automatic reminders are not enabled."
+                        "Automatic reminders are not enabled."
                     )
             pending_loan = expense_service.get_pending_due_date_loan()
             if pending_loan:
@@ -1381,19 +1371,7 @@ class GroqService:
             task_id = int(complete_match.group(1))
             success = memory_service.complete_task(task_id)
             if success:
-                completed_task = next(
-                    (
-                        item for item in memory_service.list_tasks(include_completed=True)
-                        if item.get("id") == task_id
-                    ),
-                    {},
-                )
-                sync_note = (
-                    "Google Sheets sync complete."
-                    if completed_task.get("synced_to_sheet")
-                    else "Saved locally; Google Sheets sync is not configured or failed."
-                )
-                return f"🎉 **Task #{task_id} Completed!**\n{sync_note} Great job!"
+                return f"🎉 **Task #{task_id} Completed!** Great job!"
             existing_task = next(
                 (
                     item for item in memory_service.list_tasks(include_completed=True)
@@ -1499,17 +1477,12 @@ class GroqService:
             if _looks_like_deadline_reply(msg, time_patterns):
                 updated = memory_service.update_task_deadline(pending_task["id"], msg)
                 if updated:
-                    sheet_note = (
-                        "Google Sheets sync complete."
-                        if updated.get("synced_to_sheet")
-                        else "Saved locally; Google Sheets sync is not configured or failed."
-                    )
                     return (
                         f"⏰ **Deadline Set for Task #{updated['id']}:**\n"
                         f"• Task: *{updated['title']}*\n"
                         f"• Deadline: *{updated['due_date']}*\n"
                         f"• Priority: *{updated['priority'].capitalize()}*\n"
-                        f"{sheet_note} Automatic reminders are not enabled."
+                        "Automatic reminders are not enabled."
                     )
 
         # 6. Add Goal pattern
@@ -1581,11 +1554,6 @@ class GroqService:
                 new_task = memory_service.add_task(title=title, due_date=deadline)
             except ValueError as exc:
                 return f"Couldn't save that task: {exc}"
-            sheet_note = (
-                "Google Sheets sync complete."
-                if new_task.get("synced_to_sheet")
-                else "Saved locally; Google Sheets sync is not configured or failed."
-            )
 
             if deadline:
                 return (
@@ -1593,12 +1561,11 @@ class GroqService:
                     f"• Task: *{new_task['title']}* (ID #{new_task['id']})\n"
                     f"• Deadline: *{new_task['due_date']}*\n"
                     f"• Priority: *{new_task['priority'].capitalize()}*\n"
-                    f"{sheet_note} Automatic reminders are not enabled."
+                    "Automatic reminders are not enabled."
                 )
             else:
                 return (
                     f"📝 **Task Registered:** *{new_task['title']}* (ID #{new_task['id']})\n"
-                    f"{sheet_note}\n"
                     f"⏰ What is the exact deadline? I can store it, but automatic reminders are not enabled."
                 )
 

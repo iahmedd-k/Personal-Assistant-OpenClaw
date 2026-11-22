@@ -800,7 +800,22 @@ class PersonalWorkflowTests(unittest.TestCase):
 
         self.assertIn("Task Registered", result)
         self.assertIn("read quran", result)
+        self.assertNotIn("Google Sheets", result)
         self.assertEqual([task["title"] for task in memory.list_tasks()], ["read quran"])
+
+    def test_task_completion_reply_omits_sheet_sync_status(self):
+        memory = self.make_memory_service()
+        task = memory.add_task("Read Quran")
+        assistant = GroqService.__new__(GroqService)
+
+        with patch("app.services.groq_service.memory_service", memory):
+            result = assistant._execute_intent_action(
+                f"complete task #{task['id']}", session_id="owner"
+            )
+
+        self.assertIn("Completed", result)
+        self.assertNotIn("Google Sheets", result)
+        self.assertTrue(memory.list_tasks(include_completed=True)[0]["completed"])
 
     def test_chat_routes_task_typos_before_ai_classifier(self):
         memory = self.make_memory_service()
@@ -1264,6 +1279,7 @@ class PersonalWorkflowTests(unittest.TestCase):
         self.assertEqual(tasks[0]["title"], "work on PDC project")
         self.assertIsNone(tasks[0]["due_date"])
         self.assertIn("What is the exact deadline?", res["response"])
+        self.assertNotIn("Google Sheets", res["response"])
 
         # Follow-up with deadline
         self.set_ai_intent(assistant, "set_deadline", {"due_date": "Friday 5 PM"})
@@ -1275,6 +1291,7 @@ class PersonalWorkflowTests(unittest.TestCase):
             followup = assistant.chat("Friday 5 PM", session_id="owner")
 
         self.assertIn("Friday 5 PM", followup["response"])
+        self.assertNotIn("Google Sheets", followup["response"])
         self.assertEqual(memory.list_tasks()[0]["due_date"], "Friday 5 PM")
 
     def test_ai_deadline_opt_out_with_none_or_skip(self):
