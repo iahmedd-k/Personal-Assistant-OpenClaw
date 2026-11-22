@@ -1,0 +1,41 @@
+services:
+  personal-assistant:
+    build: .
+    container_name: personal-assistant
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    group_add:
+      - "${ASSISTANT_HOST_GID:-1000}"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8080"
+      TIMEZONE: Asia/Karachi
+      TZ: Asia/Karachi
+      DATA_DIR: /app/data
+      OPENCLAW_CONFIG_PATH: /tmp/openclaw.json
+      WHATSAPP_BRIDGE_AUTOSTART: "true"
+    ports:
+      - "127.0.0.1:8001:8080"
+    volumes:
+      - ./data:/app/data
+    cpus: 0.5
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s

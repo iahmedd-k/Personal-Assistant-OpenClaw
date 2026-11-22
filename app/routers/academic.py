@@ -1,0 +1,52 @@
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from typing import Optional, List
+from app.services.academic_service import academic_service
+
+router = APIRouter(prefix="/api/academic", tags=["Academic"])
+
+class AssignmentCreate(BaseModel):
+    title: str
+    course: str = "General"
+    due_date: Optional[str] = None
+    priority: str = "medium"
+    description: Optional[str] = ""
+    source: Optional[str] = "Manual"
+
+@router.get("/assignments")
+async def get_assignments(status: Optional[str] = None):
+    return academic_service.list_assignments(status=status)
+
+@router.post("/assignments")
+async def create_assignment(payload: AssignmentCreate):
+    created = academic_service.add_assignment(
+        title=payload.title,
+        course=payload.course,
+        due_date=payload.due_date,
+        priority=payload.priority,
+        description=payload.description or "",
+        source=payload.source or "Manual"
+    )
+    return {"success": True, "assignment": created}
+
+@router.put("/assignments/{assignment_id}/toggle")
+async def toggle_assignment(assignment_id: int):
+    updated = academic_service.toggle_assignment(assignment_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    return {"success": True, "assignment": updated}
+
+@router.delete("/assignments/{assignment_id}")
+async def delete_assignment(assignment_id: int):
+    success = academic_service.delete_assignment(assignment_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    return {"success": True, "message": f"Assignment #{assignment_id} deleted"}
+
+class GcrSyncPayload(BaseModel):
+    ical_url: str
+
+@router.post("/sync-gcr")
+async def sync_gcr(payload: GcrSyncPayload):
+    result = academic_service.sync_ical_calendar(payload.ical_url)
+    return result
