@@ -15,12 +15,21 @@ from app.config import settings
 from app.services.groq_service import groq_service
 
 
+_EMOJI_PATTERN = re.compile(
+    r"[\U00010000-\U0010ffff\u2600-\u27bf\u2300-\u23ff\u2b50\u2b05-\u2b07\u2b1b\u2b1c\u2934\u2935\u3297\u3299\u303d\u3030\u24c2\u200d\ufe0e\ufe0f\u20e3]+"
+)
+
+
 def format_whatsapp_message(text: str) -> str:
-    """Convert common Markdown output into WhatsApp-supported text formatting."""
+    """Convert common Markdown output into clean WhatsApp-supported text formatting without emojis/icons."""
+    if not text:
+        return ""
+    # Strip emojis and pictorial symbols
+    formatted = _EMOJI_PATTERN.sub("", text)
     formatted = re.sub(
         r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
         r"\1 (\2)",
-        text,
+        formatted,
     )
     formatted = re.sub(
         r"(?m)^[ \t]*\|?[-:| ]+\|?[ \t]*(?:\r?\n|$)",
@@ -42,6 +51,9 @@ def format_whatsapp_message(text: str) -> str:
     formatted = re.sub(r"~~(.+?)~~", r"~\1~", formatted)
     formatted = re.sub(r"(?m)^\s*[-+]\s+", "• ", formatted)
     formatted = re.sub(r"(?m)^\s*[-*_]{3,}\s*$", "", formatted)
+    formatted = re.sub(r"[ \t]+", " ", formatted)
+    formatted = re.sub(r"(?m)^[ \t]+", "", formatted)
+    formatted = re.sub(r"(?m)[ \t]+$", "", formatted)
     formatted = re.sub(r"\n{3,}", "\n\n", formatted)
     return formatted.strip()
 
@@ -249,7 +261,7 @@ class WhatsAppService:
             for item in os.getenv("WHATSAPP_OWNER_ALLOWLIST", "").split(",")
             if re.sub(r"\D", "", item)
         }
-        clean_message = message.strip()
+        clean_message = format_whatsapp_message(message)
         if not clean_recipient or clean_recipient not in allowed_recipients:
             raise PermissionError("Messages may only be sent to a configured owner number.")
         if not clean_message or len(clean_message) > 4000:

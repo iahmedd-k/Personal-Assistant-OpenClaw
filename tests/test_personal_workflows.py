@@ -63,6 +63,69 @@ class PersonalWorkflowTests(unittest.TestCase):
         service._init_files()
         return service
 
+    def test_chat_history_is_neither_initialized_read_nor_written(self):
+        history_file = self.data_dir / "chat_history.json"
+        legacy_history = '[{"session_id":"old","role":"user","content":"keep this"}]'
+        history_file.write_text(legacy_history, encoding="utf-8")
+        memory = self.make_memory_service()
+
+        self.assertEqual(memory.get_chat_history("old"), [])
+        memory.save_chat_message("new", "user", "do not persist")
+
+        self.assertEqual(history_file.read_text(encoding="utf-8"), legacy_history)
+
+    def test_chat_saves_classified_standalone_statement_as_timestamped_note(self):
+        memory = self.make_memory_service()
+        expense = self.make_expense_service()
+        assistant = GroqService.__new__(GroqService)
+        assistant.model = "test-model"
+        assistant.fallback_model = "fallback-model"
+        assistant.client = MagicMock()
+        statement = "  I prefer quiet study rooms in the morning.  \n"
+        self.set_ai_intent(assistant, "capture_note")
+        legacy_history_file = memory.history_file
+        legacy_history = '[{"session_id":"old","role":"user","content":"leave untouched"}]'
+        legacy_history_file.write_text(legacy_history, encoding="utf-8")
+
+        with (
+            patch("app.services.groq_service.memory_service", memory),
+            patch("app.services.groq_service.expense_service", expense),
+            patch.object(assistant, "_build_system_prompt", return_value="System prompt."),
+        ):
+            response = assistant.chat(statement, session_id="owner")
+
+        notes = memory.list_notes()
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["content"], statement)
+        self.assertEqual(notes[0]["title"], "I prefer quiet study rooms in the morning.")
+        self.assertEqual(notes[0]["category"], "auto_capture")
+        datetime.fromisoformat(notes[0]["created_at"])
+        self.assertIn(notes[0]["created_at"], response["response"])
+        messages = assistant.client.chat.completions.create.call_args.kwargs["messages"]
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[1], {"role": "user", "content": statement})
+        self.assertNotIn("leave untouched", str(messages))
+        self.assertEqual(memory.get_chat_history("owner"), [])
+        self.assertEqual(legacy_history_file.read_text(encoding="utf-8"), legacy_history)
+
+    def test_ordinary_answer_does_not_create_an_automatic_note(self):
+        memory = self.make_memory_service()
+        expense = self.make_expense_service()
+        assistant = GroqService.__new__(GroqService)
+        assistant.model = "test-model"
+        assistant.fallback_model = "fallback-model"
+        assistant.client = MagicMock()
+        self.set_ai_intent(assistant, "answer", {"reply": "Hello!"})
+
+        with (
+            patch("app.services.groq_service.memory_service", memory),
+            patch("app.services.groq_service.expense_service", expense),
+            patch.object(assistant, "_build_system_prompt", return_value="System prompt."),
+        ):
+            assistant.chat("Hey, how are you?", session_id="owner")
+
+        self.assertEqual(memory.list_notes(), [])
+
     @staticmethod
     def set_ai_intent(assistant, intent, fields=None):
         tool_call = MagicMock()
@@ -335,10 +398,9 @@ class PersonalWorkflowTests(unittest.TestCase):
             patch("app.services.groq_service.memory_service", memory),
             patch("app.services.groq_service.expense_service", expense),
         ):
-            prompt = assistant._execute_intent_action(
+            assistant._execute_intent_action(
                 "task: submit the assignment", session_id="whatsapp-owner"
             )
-            memory.save_chat_message("whatsapp-owner", "assistant", prompt, "whatsapp")
 
             other_session = assistant._execute_intent_action(
                 "Friday 5 PM", session_id="web-session"
@@ -353,6 +415,35 @@ class PersonalWorkflowTests(unittest.TestCase):
         self.assertIn("Friday 5 PM", owner_session)
         self.assertEqual(memory.list_tasks()[0]["due_date"], "Friday 5 PM")
 
+    def test_loan_due_date_followup_is_limited_to_the_asking_session(self):
+        memory = self.make_memory_service()
+        expense = self.make_expense_service()
+        loan = expense.add_loan("Ali", 2000, loan_type="borrowed")
+        memory.set_pending_action(
+            "whatsapp-owner",
+            {
+                "type": "set_loan_due_date",
+                "loan_id": loan["id"],
+                "person": loan["person"],
+            },
+        )
+        assistant = GroqService.__new__(GroqService)
+
+        with (
+            patch("app.services.groq_service.memory_service", memory),
+            patch("app.services.groq_service.expense_service", expense),
+        ):
+            other_session = assistant._execute_intent_action(
+                "tomorrow", session_id="web-session"
+            )
+            owner_session = assistant._execute_intent_action(
+                "tomorrow", session_id="whatsapp-owner"
+            )
+
+        self.assertIsNone(other_session)
+        self.assertIn("Due Date Set for Loan", owner_session)
+        self.assertIsNotNone(expense.get_loans()[0]["due_date"])
+
     def test_expense_question_during_deadline_followup_is_not_saved_as_deadline(self):
         memory = self.make_memory_service()
         expense = self.make_expense_service()
@@ -365,10 +456,9 @@ class PersonalWorkflowTests(unittest.TestCase):
             patch("app.services.groq_service.memory_service", memory),
             patch("app.services.groq_service.expense_service", expense),
         ):
-            prompt = assistant._execute_intent_action(
+            assistant._execute_intent_action(
                 "task: go to university", session_id="whatsapp-owner"
             )
-            memory.save_chat_message("whatsapp-owner", "assistant", prompt, "whatsapp")
             response = assistant._execute_intent_action(
                 "can you telle me today expanses", session_id="whatsapp-owner"
             )
@@ -1236,8 +1326,7 @@ class PersonalWorkflowTests(unittest.TestCase):
             patch("app.services.groq_service.memory_service", memory),
             patch("app.services.groq_service.expense_service", expense),
         ):
-            prompt = assistant._execute_intent_action("task: go to university", session_id="wa-session")
-            memory.save_chat_message("wa-session", "assistant", prompt, "whatsapp")
+            assistant._execute_intent_action("task: go to university", session_id="wa-session")
             response = assistant._execute_intent_action("added 500 today", session_id="wa-session")
 
         self.assertIn("Cash Added", response)
@@ -1282,17 +1371,17 @@ class PersonalWorkflowTests(unittest.TestCase):
         self.assertNotIn("Google Sheets", res["response"])
 
         # Follow-up with deadline
-        self.set_ai_intent(assistant, "set_deadline", {"due_date": "Friday 5 PM"})
+        self.set_ai_intent(assistant, "set_deadline", {"due_date": "2026-11-23"})
         with (
             patch("app.services.groq_service.memory_service", memory),
             patch("app.services.groq_service.expense_service", expense),
             patch.object(assistant, "_build_system_prompt", return_value="System prompt."),
         ):
-            followup = assistant.chat("Friday 5 PM", session_id="owner")
+            followup = assistant.chat("23 deadline", session_id="owner")
 
-        self.assertIn("Friday 5 PM", followup["response"])
+        self.assertIn("2026-11-23", followup["response"])
         self.assertNotIn("Google Sheets", followup["response"])
-        self.assertEqual(memory.list_tasks()[0]["due_date"], "Friday 5 PM")
+        self.assertEqual(memory.list_tasks()[0]["due_date"], "2026-11-23")
 
     def test_ai_deadline_opt_out_with_none_or_skip(self):
         memory = self.make_memory_service()
@@ -1303,6 +1392,14 @@ class PersonalWorkflowTests(unittest.TestCase):
         assistant.client = MagicMock()
 
         task = memory.add_task("Buy groceries")
+        memory.set_pending_action(
+            "owner",
+            {
+                "type": "set_task_deadline",
+                "task_id": task["id"],
+                "title": task["title"],
+            },
+        )
         self.set_ai_intent(assistant, "clear_deadline", {})
 
         with (

@@ -72,7 +72,8 @@ flowchart TD
   - Pending assignments and due dates.
   - Active financial summary (Current Account Balance, Total Cash Added, Total Spent, and recurring bills).
   - Active tasks and long-term goals.
-  - Recent chat history (last 8 turns) stored in [data/chat_history.json](./data/chat_history.json).
+- Chat transcripts are no longer retained or sent to the AI as context. Any existing `data/chat_history.json` is left untouched and is not read.
+- Substantive standalone personal statements classified as notes are saved verbatim with a timestamp; greetings, acknowledgments, questions, and requests are not auto-saved.
 - Email context uses the local cache; live mailbox access is performed only for explicit email actions, not on every chat turn.
 
 ---
@@ -127,7 +128,9 @@ assistant/
 │   │   ├── expense_service.py # Google Sheet sync & financial CFO logic
 │   │   ├── email_service.py   # Air University cookie-based Atom feed parser
 │   │   ├── academic_service.py# BSCS timetable & assignments manager
-│   │   ├── memory_service.py  # Persistent notes, tasks, & chat history
+│   │   ├── alert_service.py   # Class alerts, daily briefings, and habit reminders
+│   │   ├── habit_service.py   # Daily habit tracking, streaks, and schedules
+│   │   ├── memory_service.py  # Persistent notes, tasks, goals, & pending actions
 │   │   └── openclaw_service.py# OpenClaw tool registry & gateway manager
 │   └── routers/
 │       ├── chat.py            # /api/chat endpoints
@@ -144,7 +147,9 @@ assistant/
 │   ├── expense_config.json    # Google Sheet Webhook URL
 │   ├── recurring_bills.json   # Recurring commitments (Rent, bills)
 │   ├── assignments.json       # Academic deadlines
-│   ├── chat_history.json      # Multi-turn conversation buffer
+│   ├── habits.json            # Active habits and streak definitions
+│   ├── habit_logs.json        # Habit completion logs
+│   ├── chat_history.json      # Legacy file, if present; never read or modified
 │   ├── notes.json             # Personal notes
 │   ├── tasks.json             # To-do items
 │   └── whatsapp_auth/         # Baileys multi-device cryptographic keys

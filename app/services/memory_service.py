@@ -22,7 +22,7 @@ class MemoryService:
         self._init_files()
 
     def _init_files(self):
-        for f in [self.notes_file, self.tasks_file, self.goals_file, self.history_file]:
+        for f in [self.notes_file, self.tasks_file, self.goals_file]:
             if not f.exists():
                 f.write_text("[]", encoding="utf-8")
         if not self.pending_actions_file.exists():
@@ -118,8 +118,7 @@ class MemoryService:
     # Notes API
     def add_note(self, title: str, content: str, category: str = "general") -> Dict[str, Any]:
         title = title.strip()
-        content = content.strip()
-        if not title or not content:
+        if not title or not content.strip():
             raise ValueError("A note needs a non-empty title and content.")
         notes = self._read_json(self.notes_file)
         note = {
@@ -299,23 +298,12 @@ class MemoryService:
         return True
 
     # Conversation History API
-    def save_chat_message(self, session_id: str, role: str, content: str, source: str = "web"):
-        history = self._read_json(self.history_file)
-        history.append({
-            "session_id": session_id,
-            "role": role,
-            "content": content,
-            "source": source,
-            "timestamp": datetime.now().isoformat()
-        })
-        if len(history) > 500:
-            history = history[-500:]
-        self._write_json(self.history_file, history)
+    def save_chat_message(self, session_id: str, role: str, content: str, source: str = "web") -> None:
+        """Transcript persistence is disabled; only structured records are stored."""
+        return None
 
     def get_chat_history(self, session_id: str, limit: int = 20) -> List[Dict[str, Any]]:
-        history = self._read_json(self.history_file)
-        filtered = [msg for msg in history if msg.get("session_id") == session_id]
-        return filtered[-limit:]
+        return []
 
     # Class Schedule API
     def get_schedule(self) -> Dict[str, Any]:

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.services.academic_service import academic_service
+from app.services.habit_service import habit_service
 from app.services.memory_service import memory_service
 from app.services.whatsapp_service import whatsapp_service
 
@@ -90,12 +91,12 @@ class AlertService:
         class_type = class_info.get("type", "Lecture")
 
         return (
-            f"🔔 *Class Alert (Starts in {minutes_left} minutes)*\n\n"
-            f"📚 *Subject:* {subject}\n"
-            f"🏛 *Room:* {room}\n"
-            f"👨‍🏫 *Instructor:* {instructor}\n"
-            f"⏰ *Time:* {time_slot}\n"
-            f"📋 *Type:* {class_type}"
+            f"*Class Alert (Starts in {minutes_left} minutes)*\n\n"
+            f"*Subject:* {subject}\n"
+            f"*Room:* {room}\n"
+            f"*Instructor:* {instructor}\n"
+            f"*Time:* {time_slot}\n"
+            f"*Type:* {class_type}"
         )
 
     def get_pending_tasks_summary(self) -> Dict[str, List[Dict[str, Any]]]:
@@ -117,10 +118,11 @@ class AlertService:
         data = self.get_pending_tasks_summary()
         tasks = data["tasks"]
         assignments = data["assignments"]
+        today_habits = habit_service.get_habits_for_day(day_name=day_name, date_str=now.strftime("%Y-%m-%d"))
 
         lines = [
-            f"🌅 *Good Morning Ahmed! Daily Brief (06:00 AM)*\n",
-            f"📅 *Today's Schedule ({day_name}, {now.strftime('%d %b')}):*"
+            f"*Good Morning Ahmed - Daily Brief (06:00 AM)*\n",
+            f"*Today's Schedule ({day_name}, {now.strftime('%d %b')}):*"
         ]
 
         if today_classes:
@@ -129,21 +131,30 @@ class AlertService:
         else:
             lines.append("• No university classes scheduled for today.")
 
-        lines.append("\n📌 *Active Tasks for This Week:*")
+        lines.append("\n*Today's Habits:*")
+        if today_habits:
+            for h in today_habits:
+                check = "[x]" if h.get("completed_today") else "[ ]"
+                rem = f" (Reminder: {h['reminder_time']})" if h.get("reminder_time") else ""
+                lines.append(f"{check} *{h['title']}*{rem} • Streak: {h.get('streak', 0)} days")
+        else:
+            lines.append("• No habits scheduled for today.")
+
+        lines.append("\n*Active Tasks for This Week:*")
         if tasks:
             for idx, t in enumerate(tasks[:5], start=1):
                 due_info = f" (Due: {t['due_date']})" if t.get("due_date") else ""
                 lines.append(f"{idx}. [{t.get('priority', 'medium').capitalize()}] {t.get('title', '')}{due_info}")
         else:
-            lines.append("• No pending personal tasks!")
+            lines.append("• No pending personal tasks.")
 
         if assignments:
-            lines.append("\n📚 *Pending Assignments (GCR / Academic):*")
+            lines.append("\n*Pending Assignments (GCR / Academic):*")
             for idx, a in enumerate(assignments[:4], start=1):
                 due_info = f" (Due: {a['due_date']})" if a.get("due_date") else ""
                 lines.append(f"{idx}. {a.get('title', '')}{due_info}")
 
-        lines.append("\n💡 *Action Tip:* Reply `add task <name>` to record new tasks today. Have a productive day!")
+        lines.append("\n*Action Tip:* Reply 'add task <name>' or 'add habit <name>' to record tasks and habits. Have a productive day.")
         return "\n".join(lines)
 
     def format_night_reminder(self, current_time: Optional[datetime] = None) -> str:
@@ -156,35 +167,44 @@ class AlertService:
         tasks = data["tasks"]
         assignments = data["assignments"]
         goals = data["goals"]
+        today_habits = habit_service.get_habits_for_day(day_name=now.strftime("%A"), date_str=now.strftime("%Y-%m-%d"))
 
         lines = [
-            f"🌙 *Night Review & Tomorrow's Plan (10:00 PM)*\n",
-            f"📋 *Pending Tasks (Week & Month):*"
+            f"*Night Review & Tomorrow's Plan (10:00 PM)*\n",
+            f"*Today's Habit Review:*"
         ]
 
+        if today_habits:
+            for h in today_habits:
+                status = "Completed" if h.get("completed_today") else "Pending"
+                lines.append(f"• *{h['title']}*: {status} (Streak: {h.get('streak', 0)} days)")
+        else:
+            lines.append("• No habits scheduled for today.")
+
+        lines.append("\n*Pending Tasks (Week & Month):*")
         if tasks:
             for idx, t in enumerate(tasks, start=1):
                 due = f" [Due: {t['due_date']}]" if t.get("due_date") else ""
                 lines.append(f"{idx}. {t.get('title', '')}{due}")
         else:
-            lines.append("• All current tasks completed! Great work.")
+            lines.append("• All current tasks completed.")
 
         if assignments or goals:
-            lines.append("\n🎯 *Month Milestones & Assignments:*")
+            lines.append("\n*Month Milestones & Assignments:*")
             for a in assignments[:3]:
                 lines.append(f"• [Assignment] {a.get('title', '')} (Due: {a.get('due_date', 'Soon')})")
             for g in goals[:3]:
                 lines.append(f"• [Goal] {g.get('title', '')} (Target: {g.get('target_date', 'Ongoing')})")
 
-        lines.append(f"\n📅 *Tomorrow's University Timetable ({tomorrow_day}):*")
+        lines.append(f"\n*Tomorrow's University Timetable ({tomorrow_day}):*")
         if tomorrow_classes:
             for c in tomorrow_classes:
                 lines.append(f"• *{c.get('time', '')}* — {c.get('subject', '')} | Room: {c.get('room', 'TBD')} | {c.get('instructor', '')}")
         else:
             lines.append("• No classes scheduled for tomorrow.")
 
-        lines.append("\n✍️ *Set Tomorrow's Tasks:*")
-        lines.append("Reply directly with `add task <task name>` to schedule tasks for tomorrow!")
+        lines.append("\n*Set Tomorrow's Tasks:*")
+        lines.append("Reply directly with 'add task <task name>' to schedule tasks for tomorrow.")
         return "\n".join(lines)
 
     def send_morning_reminder(self, current_time: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
@@ -231,12 +251,15 @@ class AlertService:
         - 06:00 (Morning Reminder)
         - 06:50, 07:50, ..., 21:50 (Hourly Class Checks)
         - 22:00 (Night Reminder)
+        - Habit reminder times for today and tomorrow
         """
         now = current_time or datetime.now(self._get_tz())
 
         candidates = []
         for day_offset in (0, 1):
             base_date = now.date() + timedelta(days=day_offset)
+            day_name = (now + timedelta(days=day_offset)).strftime("%A")
+            date_str = base_date.strftime("%Y-%m-%d")
 
             # 06:00 Morning Reminder
             candidates.append(datetime(base_date.year, base_date.month, base_date.day, 6, 0, 0, tzinfo=self._get_tz()))
@@ -248,6 +271,17 @@ class AlertService:
             # 22:00 Night Reminder
             candidates.append(datetime(base_date.year, base_date.month, base_date.day, 22, 0, 0, tzinfo=self._get_tz()))
 
+            # Habit reminder times for that day
+            try:
+                habits = habit_service.get_habits_for_day(day_name=day_name, date_str=date_str)
+                for h in habits:
+                    rem = h.get("reminder_time")
+                    if rem:
+                        rh, rm = [int(v) for v in rem.split(":")]
+                        candidates.append(datetime(base_date.year, base_date.month, base_date.day, rh, rm, 0, tzinfo=self._get_tz()))
+            except Exception as exc:
+                logger.warning(f"Could not load habit reminders for candidate schedule: {exc}")
+
         candidates.sort()
         for cand in candidates:
             if cand > now:
@@ -255,6 +289,72 @@ class AlertService:
 
         # Fallback
         return (now + timedelta(hours=1)).replace(minute=50, second=0, microsecond=0)
+
+    def check_and_send_habit_reminders(self, current_time: Optional[datetime] = None) -> List[Dict[str, Any]]:
+        """
+        Checks today's habits and dispatches proactive reminders for habits matching current time.
+        """
+        now = current_time or datetime.now(self._get_tz())
+        day_name = now.strftime("%A")
+        date_str = now.strftime("%Y-%m-%d")
+        today_habits = habit_service.get_habits_for_day(day_name=day_name, date_str=date_str)
+        if not today_habits:
+            return []
+
+        recipient = getattr(settings, "WHATSAPP_PHONE_NUMBER", None) or "923199463096"
+        reminders_sent = []
+
+        for h in today_habits:
+            if h.get("completed_today"):
+                continue
+            rem_time = h.get("reminder_time")
+            if not rem_time:
+                continue
+
+            try:
+                rh, rm = [int(v) for v in rem_time.split(":")]
+            except Exception:
+                continue
+
+            target_dt = now.replace(hour=rh, minute=rm, second=0, microsecond=0)
+            diff_seconds = abs((now - target_dt).total_seconds())
+
+            # If within 3 minutes of reminder time (180s)
+            if diff_seconds <= 180:
+                alert_key = f"{date_str}_habit_{h['id']}_reminder"
+                if alert_key in self._sent_keys:
+                    continue
+
+                reminder_text = (
+                    f"*Habit Reminder*\n\n"
+                    f"Time for *{h['title']}*.\n"
+                    f"Current Streak: {h.get('streak', 0)} days.\n"
+                    f"Reply '{h['title']} done' once completed."
+                )
+
+                try:
+                    res = whatsapp_service.send_message(recipient=recipient, message=reminder_text)
+                    self._sent_keys.add(alert_key)
+                    self._save_history()
+                    reminders_sent.append({
+                        "key": alert_key,
+                        "habit_id": h["id"],
+                        "title": h["title"],
+                        "status": "sent",
+                        "response": res,
+                    })
+                    logger.info(f"Habit reminder delivered for {h['title']}")
+                except Exception as exc:
+                    logger.error(f"Failed to send habit reminder for {h['title']}: {exc}")
+                    reminders_sent.append({
+                        "key": alert_key,
+                        "habit_id": h["id"],
+                        "title": h["title"],
+                        "status": "failed",
+                        "error": str(exc),
+                    })
+
+        return reminders_sent
 
     def check_and_send_alerts(self, current_time: Optional[datetime] = None) -> List[Dict[str, Any]]:
         """
@@ -318,15 +418,17 @@ class AlertService:
         - 06:00 AM (Morning Daily Brief)
         - XX:50 (10-minute prior class alert)
         - 10:00 PM (Night Task Review & Tomorrow Plan)
+        - Scheduled habit reminder times
         """
         self._running = True
         logger.info(
-            f"Class and daily reminder scheduler active (Morning: 06:00 AM, Classes: XX:50, Night: 10:00 PM, TZ: {self.timezone_name})."
+            f"Class, habit, and daily reminder scheduler active (Morning: 06:00 AM, Classes: XX:50, Night: 10:00 PM, TZ: {self.timezone_name})."
         )
 
         # Boot catch-up check
         try:
             self.check_and_send_alerts()
+            self.check_and_send_habit_reminders()
         except Exception as exc:
             logger.error(f"Error during boot catch-up check: {exc}")
 
@@ -362,6 +464,9 @@ class AlertService:
                 # Hourly XX:50 class alert
                 if wake_now.minute >= 48 and wake_now.minute <= 52:
                     self.check_and_send_alerts(wake_now)
+
+                # Habit reminders
+                self.check_and_send_habit_reminders(wake_now)
 
             except Exception as exc:
                 logger.error(f"Error in scheduler event execution: {exc}", exc_info=True)

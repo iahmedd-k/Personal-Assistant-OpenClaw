@@ -9,6 +9,7 @@ from app.services.memory_service import memory_service
 from app.services.expense_service import expense_service
 from app.services.academic_service import academic_service
 from app.services.email_service import email_service
+from app.services.habit_service import habit_service
 from app.services.date_utils import ordinal, parse_natural_date
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ _INTENT_TOOL = {
                 "note": {"type": "string"},
                 "reply": {"type": "string"},
                 "command": {"type": "string"},
+                "days": {"type": "string"},
+                "reminder_time": {"type": "string"},
+                "habit_id": {"type": "integer"},
             },
             "required": ["intent"],
         },
@@ -102,10 +106,11 @@ class GroqService:
 
         tasks = memory_service.list_tasks(include_completed=False)
         goals = memory_service.list_goals(include_completed=False)
+        habits = habit_service.list_habits()
 
         task_lines = []
         for t in tasks:
-            dl = f" (Deadline: {t['due_date']})" if t.get("due_date") else " (⚠️ Deadline needed)"
+            dl = f" (Deadline: {t['due_date']})" if t.get("due_date") else " (Deadline needed)"
             task_lines.append(f"• [#{t['id']}] {t['title']}{dl} [{t.get('priority', 'Medium')}]")
         tasks_text = "\n".join(task_lines) if task_lines else "No active tasks."
 
@@ -113,6 +118,12 @@ class GroqService:
         for g in goals:
             goal_lines.append(f"• [Goal #{g['id']}] {g['title']} (Target: {g.get('target_date', 'Ongoing')})")
         goals_text = "\n".join(goal_lines) if goal_lines else "No active long-term goals."
+
+        habit_lines = []
+        for h in habits:
+            rem = f" (Reminder: {h['reminder_time']})" if h.get("reminder_time") else ""
+            habit_lines.append(f"• [Habit #{h['id']}] {h['title']} — Days: {', '.join(h.get('days', []))}{rem} | Streak: {h.get('streak', 0)} days")
+        habits_text = "\n".join(habit_lines) if habit_lines else "No active habits."
 
         return (
             f"You are {settings.ASSISTANT_NAME}, an intelligent, proactive personal AI assistant "
@@ -126,7 +137,8 @@ class GroqService:
             f"4. Tracking assignments, homework, deadlines, and Google Classroom submissions.\n"
             f"5. Checking and summarizing university emails, professor notices, and announcements.\n"
             f"6. Real Wallet Cash in Hand & Loan/Udhaar Tracker (Money in Hand, Loans Taken/Given, Repayments) synced to Google Sheets.\n"
-            f"7. Multi-channel messaging via WhatsApp (strict personal mode for Ahmed).\n\n"
+            f"7. Tracking daily habits, streaks, and schedules. Synced to Google Sheets.\n"
+            f"8. Multi-channel messaging via WhatsApp (strict personal mode for Ahmed).\n\n"
             f"=== 1. AHMED'S UNIVERSITY CLASSES & TIMETABLE (BSCS-VII-A Shift-II) ===\n"
             f"{schedule_text}\n"
             f"======================================================================\n\n"
@@ -142,7 +154,11 @@ class GroqService:
             f"=== 5. ACTIVE TASKS & GOALS (Sheet Tab: Tasks) ===\n"
             f"Tasks:\n{tasks_text}\n\nGoals:\n{goals_text}\n"
             f"==================================================\n\n"
+            f"=== 6. ACTIVE HABITS & STREAKS ===\n"
+            f"{habits_text}\n"
+            f"==================================\n\n"
             f"Guidelines for assisting Ahmed:\n"
+            f"- FORMATTING: Do not use emojis, icons, or pictorial symbols in responses. Use clean plain text formatting with *bold* and bullet points only.\n"
             f"- Whenever Ahmed asks about classes, timetable, professors, room numbers, or timings, answer accurately based on section 1.\n"
             f"- REAL WALLET & LOAN / UDHAAR RULES:\n"
             f"  * The monthly budget is a separate spending target, not the wallet balance. Report each from its own saved record.\n"
@@ -158,9 +174,15 @@ class GroqService:
             f"    Deduct from wallet, reduce debt, and report remaining loan left.\n"
             f"- INTERACTIVE TASK & GOAL COACHING:\n"
             f"  * Tasks are saved only when a supported task command is used (for example 'task: call the doctor' "
-            f"or 'remind me to call the doctor'). Ask whether to save other task-like statements.\n"
-            f"  * Deadlines are stored as supplied text; no automatic reminder notifications are currently scheduled.\n"
+            f"or 'remind me to call the doctor').\n"
+            f"  * Deadlines are stored as supplied text; daily briefings include active tasks, but per-task deadline alerts are not scheduled.\n"
             f"  * Never claim a task or deadline was saved or synced unless the application confirms that action.\n"
+            f"- HABIT TRACKING:\n"
+            f"  * Ahmed tracks daily habits with streaks. Reminders can be scheduled on specific days and times.\n"
+            f"  * When Ahmed adds a habit without a schedule or reminder time, prompt him interactively for the days and reminder time.\n"
+            f"  * When Ahmed marks a habit done (e.g. 'gym done'), confirm completion and report current streak.\n"
+            f"- Save substantive standalone personal facts, plans, ideas, preferences, or temporary details as notes when the user is not asking a question or requesting an action.\n"
+            f"- Do not auto-save greetings, thanks, acknowledgments, or small talk. Preserve note text as the user wrote it.\n"
             f"- Never claim that a task, expense, loan, or note was saved unless a local action confirms it.\n"
             f"- Google Sheets synchronization is optional; report it as successful only when the action confirms it.\n"
             f"- Task deadlines are stored as text; do not promise that a reminder notification will be sent.\n"
@@ -169,13 +191,6 @@ class GroqService:
             f"- Do not infer due dates, payments, loans, tasks, or balances that are not present in the supplied records.\n"
             f"- Keep responses concise and friendly."
         )
-
-    def _last_assistant_message(self, session_id: str) -> str:
-        history = memory_service.get_chat_history(session_id, limit=6)
-        for item in reversed(history):
-            if item.get("role") == "assistant":
-                return str(item.get("content", "")).casefold()
-        return ""
 
     def _interpret_message(
         self,
@@ -198,31 +213,55 @@ class GroqService:
             "- add_due_payment: add a one-off non-recurring payment obligation. Provide title, amount, and due_date.\n"
             "- set_deadline: user is replying to the assistant's previous question with a deadline or return date (e.g. 'tomorrow', 'Friday 5 PM', '29 Nov'). Provide due_date.\n"
             "- clear_deadline: user is replying to the follow-up prompt indicating no deadline (e.g. 'none', 'skip', 'no deadline', 'not decided').\n"
+            "- capture_note: a substantive standalone personal fact, plan, idea, preference, or temporary detail, with no question or request. Skip greetings, thanks, acknowledgments, and small talk.\n"
             "- update_task: user wants to mark a task complete or delete it. Provide title or task_id, and action ('complete', 'delete').\n"
+            "- add_habit: user wants to start tracking a habit. Provide title, days (or null if not stated), and reminder_time (or null if not stated).\n"
+            "- set_habit_schedule: user is replying to the habit schedule setup prompt with days and/or reminder time (e.g. 'Everyday at 7am', 'mon wed fri', '6pm'). Provide days and reminder_time.\n"
+            "- log_habit: user completed or checked off a habit today (e.g. 'gym done', 'quran completed'). Provide title.\n"
+            "- list_habits: user wants to view their tracked habits and streaks.\n"
+            "- delete_habit: user wants to remove/delete a habit. Provide title or habit_id.\n"
             "- finance_overview: request for the user's saved financial snapshot or wallet balance.\n"
             "- task_list: request to see saved tasks, todos, assignments, or deadlines.\n"
             "- legacy_command: another supported application action; put its normalized command in command.\n"
             "- answer: ordinary conversation or a question answered from the injected schedule/emails/info context. Put response in reply.\n"
             "- clarify: a necessary amount, person, direction, date, or action is ambiguous or missing. Put question in reply.\n\n"
-            "Interactive due date rule:\n"
+            "Interactive due date & habit rules:\n"
             "If the user adds a task or loan without a due date, provide due_date as null. The assistant will proactively prompt for one.\n"
+            "If the user adds a habit without a schedule or reminder time, provide days and reminder_time as null. The assistant will interactively ask for them.\n"
             "If the assistant previously asked for a deadline or return date, and the user provides one, use set_deadline. If the user says 'none' or 'skip', use clear_deadline.\n"
-            "If the user switches to a new topic instead, classify that new intent directly (do not force deadline).\n"
+            "If the assistant previously asked for habit days/time and the user replies with them, use set_habit_schedule.\n"
+            "If the user switches to a new topic instead, classify that new intent directly (do not force deadline or habit schedule).\n"
+            "For capture_note, preserve the original user message; the application stores it verbatim with a timestamp.\n"
             "Use the supplied current date and Asia/Karachi timezone to resolve relative dates. "
             "Never invent missing fields and never claim an action happened unless confirmed."
         )
+        pending_action = memory_service.get_pending_action(session_id)
+        if pending_action and pending_action.get("type") == "set_task_deadline":
+            system_prompt += (
+                f"\nThere is a pending deadline reply for task #{pending_action.get('task_id')} "
+                f"({pending_action.get('title', 'untitled task')}). Interpret a supplied date as set_deadline; "
+                "if the user changes topic, handle the new request normally."
+            )
+        elif pending_action and pending_action.get("type") == "set_loan_due_date":
+            system_prompt += (
+                f"\nThere is a pending return-date reply for loan #{pending_action.get('loan_id')} "
+                f"with {pending_action.get('person', 'the person')}. Interpret a supplied date as set_deadline; "
+                "if the user changes topic, handle the new request normally."
+            )
+        elif pending_action and pending_action.get("type") == "set_habit_schedule":
+            system_prompt += (
+                f"\nThere is a pending schedule setup for habit '{pending_action.get('habit_title', 'habit')}'. "
+                "Interpret supplied days/time as set_habit_schedule; if the user changes topic or cancels, handle the new request normally."
+            )
         if source == "whatsapp":
             system_prompt += (
                 "\nWhatsApp reply style: concise plain text, single-asterisk bold only, and bullets."
             )
 
-        messages = [{"role": "system", "content": system_prompt}]
-        for item in memory_service.get_chat_history(session_id, limit=8):
-            role = item.get("role")
-            content = item.get("content")
-            if role in {"user", "assistant"} and isinstance(content, str) and content:
-                messages.append({"role": role, "content": content})
-        messages.append({"role": "user", "content": user_message})
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_message},
+        ]
 
         def request_intent(model: str) -> Dict[str, Any]:
             completion = self.client.chat.completions.create(
@@ -272,10 +311,34 @@ class GroqService:
         self,
         interpretation: Dict[str, Any],
         session_id: str,
+        user_message: str,
     ) -> str:
         intent = interpretation["intent"].strip().casefold()
         fields = interpretation["fields"]
 
+        pending_action = memory_service.get_pending_action(session_id)
+        if (
+            pending_action
+            and (
+                (pending_action.get("type") in {"set_task_deadline", "set_loan_due_date"} and intent not in {"set_deadline", "clear_deadline"})
+                or (pending_action.get("type") == "set_habit_schedule" and intent not in {"set_habit_schedule"})
+            )
+        ):
+            memory_service.clear_pending_action(session_id)
+
+        if intent == "capture_note":
+            content = user_message
+            if not content.strip():
+                return "I couldn't save an empty note."
+            title = next((line.strip() for line in content.splitlines() if line.strip()), "")
+            if len(title) > 60:
+                title = f"{title[:57].rstrip()}..."
+            note = memory_service.add_note(
+                title=title or "Quick note",
+                content=content,
+                category="auto_capture",
+            )
+            return f"Saved to notes (ID #{note['id']}, {note['created_at']})."
         if intent == "answer":
             reply = fields.get("reply")
             return reply.strip() if isinstance(reply, str) and reply.strip() else (
@@ -294,6 +357,93 @@ class GroqService:
             return self._execute_intent_action("my tasks", session_id) or (
                 "I couldn't read the saved task records."
             )
+        if intent == "add_habit":
+            title = fields.get("title")
+            if not isinstance(title, str) or not title.strip():
+                return "What habit would you like to track? For example: `add habit gym`."
+            title = title.strip()
+            days_val = fields.get("days")
+            time_val = fields.get("reminder_time")
+            if not days_val and not time_val:
+                memory_service.set_pending_action(
+                    session_id,
+                    {
+                        "type": "set_habit_schedule",
+                        "habit_title": title,
+                    },
+                )
+                return (
+                    f"*Habit Setup: {title}*\n"
+                    "Which days do you want to track this? (e.g., Everyday, Weekdays, or Mon/Wed/Fri)\n"
+                    "And what time should I remind you? (e.g., 07:00 AM, 06:00 PM, or none)"
+                )
+            try:
+                habit = habit_service.add_habit(title=title, days=days_val, reminder_time=time_val)
+            except ValueError as exc:
+                return f"Couldn't save that habit: {exc}"
+            sheet_note = "\nSynced to Google Sheet." if habit.get("synced_to_sheet") else ""
+            return (
+                f"*Habit Added: {habit['title']}*\n"
+                f"• Schedule: {', '.join(habit['days'])}\n"
+                f"• Reminder: {habit['reminder_time'] or 'None'}\n"
+                f"• Current Streak: {habit['streak']} days{sheet_note}\n"
+                f"Reply '{habit['title']} done' anytime to record completion."
+            )
+        if intent == "set_habit_schedule":
+            pending_action = memory_service.get_pending_action(session_id)
+            if pending_action and pending_action.get("type") == "set_habit_schedule":
+                habit_title = pending_action.get("habit_title", "New Habit")
+                days_input = fields.get("days") or user_message
+                time_input = fields.get("reminder_time") or user_message
+                habit = habit_service.add_habit(
+                    title=habit_title,
+                    days=days_input,
+                    reminder_time=time_input,
+                )
+                memory_service.clear_pending_action(session_id)
+                sheet_note = "\nSynced to Google Sheet." if habit.get("synced_to_sheet") else ""
+                return (
+                    f"*Habit Created: {habit['title']}*\n"
+                    f"• Schedule: {', '.join(habit['days'])}\n"
+                    f"• Reminder: {habit['reminder_time'] or 'None'}\n"
+                    f"• Current Streak: {habit['streak']} days{sheet_note}\n"
+                    f"Reply '{habit['title']} done' anytime to record completion."
+                )
+            return "No habit setup was currently pending."
+        if intent == "log_habit":
+            title = fields.get("title") or user_message
+            try:
+                habit = habit_service.log_habit(title)
+                sheet_note = "\nSynced to Google Sheet." if habit.get("synced_to_sheet") else ""
+                return (
+                    f"*Habit Completed: {habit['title']}*\n"
+                    f"• Today's Status: Completed\n"
+                    f"• Current Streak: {habit['streak']} days{sheet_note}\n"
+                    "Great job maintaining your consistency."
+                )
+            except ValueError as exc:
+                return f"I couldn't log that habit: {exc}"
+        if intent == "list_habits":
+            habits = habit_service.list_habits()
+            if not habits:
+                return "*Habit Tracker*\nNo habits are currently being tracked. Reply 'add habit <name>' to start."
+            lines = ["*Habit Tracker Summary:*"]
+            for h in habits:
+                rem = f" | Reminder: {h['reminder_time']}" if h.get("reminder_time") else " | Reminder: None"
+                lines.append(f"• *{h['title']}* — Schedule: {', '.join(h.get('days', []))}{rem} | Streak: {h.get('streak', 0)} days")
+            return "\n".join(lines)
+        if intent == "delete_habit":
+            title = fields.get("title")
+            habit_id = fields.get("habit_id")
+            target = None
+            if habit_id:
+                target = habit_service.get_habit(int(habit_id))
+            elif title:
+                target = habit_service.find_habit_by_title(str(title))
+            if not target:
+                return f"I couldn't find the habit to delete: {title or habit_id}."
+            habit_service.delete_habit(target["id"])
+            return f"Removed habit *{target['title']}*."
         if intent in {"record_existing_loan", "record_new_loan"}:
             person = fields.get("person")
             loan_direction = fields.get("loan_direction")
@@ -322,6 +472,15 @@ class GroqService:
 
             existing = intent == "record_existing_loan"
             action = "Existing loan recorded" if existing else "New loan recorded"
+            if not loan.get("due_date"):
+                memory_service.set_pending_action(
+                    session_id,
+                    {
+                        "type": "set_loan_due_date",
+                        "loan_id": loan["id"],
+                        "person": loan["person"],
+                    },
+                )
             wallet_note = (
                 " Wallet cash was unchanged."
                 if existing
@@ -333,7 +492,7 @@ class GroqService:
                 due_note = (
                     f"\n\n⏰ When is this payment due to {loan['person']}? (e.g. *Next Friday*, *29th Nov*, or say *'none'* if not set)"
                     if existing
-                    else f"\n\n⏰ When do you have to return this to {loan['person']}? (e.g. *Next Friday*, *29th Nov*, or say *'none'* if not decided)"
+                    else f"\n\nWhen do you have to return this to {loan['person']}? (e.g. *Next Friday*, *29th Nov*, or say *'none'* if not decided)"
                 )
             return (
                 f"{action}: {loan['person']} — Rs. {loan['amount']:,.0f} "
@@ -352,18 +511,27 @@ class GroqService:
                 task = memory_service.add_task(title=title.strip(), due_date=due_date_val, priority=priority)
             except ValueError as exc:
                 return f"Couldn't save that task: {exc}"
+            if not task.get("due_date"):
+                memory_service.set_pending_action(
+                    session_id,
+                    {
+                        "type": "set_task_deadline",
+                        "task_id": task["id"],
+                        "title": task["title"],
+                    },
+                )
             if task.get("due_date"):
                 return (
-                    f"✅ **Task Added:**\n"
+                    f"*Task Added:*\n"
                     f"• Task: *{task['title']}* (ID #{task['id']})\n"
                     f"• Deadline: *{task['due_date']}*\n"
                     f"• Priority: *{task['priority'].capitalize()}*\n"
                     "Automatic reminders are not enabled."
                 )
             return (
-                f"📝 **Task Registered:** *{task['title']}* (ID #{task['id']})\n"
+                f"*Task Registered:* *{task['title']}* (ID #{task['id']})\n"
                 "\n"
-                f"⏰ What is the exact deadline? (e.g. *Tomorrow 5 PM*, *Friday*, or say *'none'* if no deadline)"
+                f"What is the exact deadline? (e.g. *Tomorrow 5 PM*, *Friday*, or say *'none'* if no deadline)"
             )
         if intent == "add_expense":
             amount = fields.get("amount")
@@ -383,12 +551,12 @@ class GroqService:
             except ValueError as exc:
                 return f"I couldn't log that expense: {exc}"
             sheet_note = (
-                "\n📊 *Synced to Google Sheet ('Finnaces')!*"
+                "\n*Synced to Google Sheet ('Finnaces')!*"
                 if tx.get("synced_to_sheet")
                 else "\nSaved locally; Google Sheets sync is not configured or failed."
             )
             return (
-                f"💸 **Expense Recorded (-Rs. {tx['amount']:,.0f}):**\n"
+                f"*Expense Recorded (-Rs. {tx['amount']:,.0f}):**\n"
                 f"• Item: *{tx['description']}* ({tx.get('category', 'General')})\n"
                 f"• Remaining Wallet Cash: *Rs. {tx['balance']:,.0f}*{sheet_note}"
             )
@@ -407,12 +575,12 @@ class GroqService:
             except ValueError as exc:
                 return f"I couldn't add cash: {exc}"
             sheet_note = (
-                "\n📊 *Synced to Google Sheet ('Finnaces')!*"
+                "\n*Synced to Google Sheet ('Finnaces')!*"
                 if tx.get("synced_to_sheet")
                 else "\nSaved locally; Google Sheets sync is not configured or failed."
             )
             return (
-                f"💰 **Cash Added (+Rs. {tx['amount']:,.0f}):**\n"
+                f"*Cash Added (+Rs. {tx['amount']:,.0f}):**\n"
                 f"• Note: *{tx['description']}*\n"
                 f"• Current Wallet Cash: *Rs. {tx['balance']:,.0f}*{sheet_note}"
             )
@@ -425,7 +593,7 @@ class GroqService:
             except ValueError as exc:
                 return f"I couldn't update your wallet: {exc}"
             return (
-                f"💳 **Cash in Hand (Wallet) Updated:**\n"
+                f"*Cash in Hand (Wallet) Updated:*\n"
                 f"• Current Balance: *Rs. {float(amount):,.0f}*\n"
                 f"All new expenses will deduct directly from this cash amount."
             )
@@ -471,17 +639,17 @@ class GroqService:
                 repayment = expense_service.repay_loan(person=person, amount=float(amount), loan_type="borrowed")
                 if repayment:
                     sheet_note = (
-                        "\n📊 *Synced to Google Sheet ('Finnaces')!*"
+                        "\n*Synced to Google Sheet ('Finnaces')!*"
                         if repayment.get("synced_to_sheet")
                         else "\nSaved locally; Google Sheets sync is not configured or failed."
                     )
                     status_str = (
                         f"Remaining to pay {repayment['loan']['person']}: *Rs. {repayment['amount_left']:,.0f}*"
                         if repayment['amount_left'] > 0
-                        else f"🎉 Loan with {repayment['loan']['person']} is now **100% Settled & Fully Paid!**"
+                        else f"Loan with {repayment['loan']['person']} is now *100% Settled & Fully Paid!*"
                     )
                     return (
-                        f"✅ **Loan Repayment Recorded (-Rs. {repayment['paid_amount']:,.0f}):**\n"
+                        f"*Loan Repayment Recorded (-Rs. {repayment['paid_amount']:,.0f}):**\n"
                         f"• Paid to: *{repayment['loan']['person']}*\n"
                         f"• {status_str}\n"
                         f"• Updated Wallet Balance: *Rs. {repayment['wallet_balance']:,.0f}*{sheet_note}"
@@ -493,35 +661,49 @@ class GroqService:
             due_date_str = str(fields.get("due_date") or "").strip()
             if not due_date_str:
                 return "What deadline would you like to set?"
-            pending_task = memory_service.get_latest_pending_deadline_task()
-            if pending_task:
-                updated = memory_service.update_task_deadline(pending_task["id"], due_date_str)
+            pending_action = memory_service.get_pending_action(session_id)
+            if pending_action and pending_action.get("type") == "set_task_deadline":
+                task_id = pending_action.get("task_id")
+                if isinstance(task_id, int):
+                    updated = memory_service.update_task_deadline(task_id, due_date_str)
+                else:
+                    updated = None
                 if updated:
+                    memory_service.clear_pending_action(session_id)
                     return (
-                        f"⏰ **Deadline Set for Task #{updated['id']}:**\n"
+                        f"*Deadline Set for Task #{updated['id']}:**\n"
                         f"• Task: *{updated['title']}*\n"
                         f"• Deadline: *{updated['due_date']}*\n"
                         f"• Priority: *{updated['priority'].capitalize()}*\n"
                         "Automatic reminders are not enabled."
                     )
-            pending_loan = expense_service.get_pending_due_date_loan()
-            if pending_loan:
-                updated_loan = expense_service.update_loan_due_date(pending_loan["id"], due_date_str)
+                memory_service.clear_pending_action(session_id)
+                return "I couldn't find that pending task, so I didn't set a deadline."
+            if pending_action and pending_action.get("type") == "set_loan_due_date":
+                loan_id = pending_action.get("loan_id")
+                if isinstance(loan_id, int):
+                    updated_loan = expense_service.update_loan_due_date(loan_id, due_date_str)
+                else:
+                    updated_loan = None
                 if updated_loan:
+                    memory_service.clear_pending_action(session_id)
                     return (
-                        f"📅 **Due Date Set for Loan #{updated_loan['id']}:**\n"
+                        f"*Due Date Set for Loan #{updated_loan['id']}:**\n"
                         f"• Person: *{updated_loan['person']}* (Rs. {updated_loan['amount_left']:,.0f})\n"
                         f"• Return Due Date: *{updated_loan['due_date']}*\n"
                         f"Saved as the due date. Automatic reminders are not enabled."
                     )
+                memory_service.clear_pending_action(session_id)
+                return "I couldn't find that pending loan, so I didn't set a return date."
             return f"Recorded date *{due_date_str}*, but found no pending task or loan needing a deadline."
         if intent == "clear_deadline":
-            pending_task = memory_service.get_latest_pending_deadline_task()
-            if pending_task:
-                return f"✅ Saved task *{pending_task['title']}* without a deadline."
-            pending_loan = expense_service.get_pending_due_date_loan()
-            if pending_loan:
-                return f"✅ Saved loan with *{pending_loan['person']}* without a fixed return date."
+            pending_action = memory_service.get_pending_action(session_id)
+            if pending_action and pending_action.get("type") == "set_task_deadline":
+                memory_service.clear_pending_action(session_id)
+                return f"Saved task *{pending_action.get('title', 'Task')}* without a deadline."
+            if pending_action and pending_action.get("type") == "set_loan_due_date":
+                memory_service.clear_pending_action(session_id)
+                return f"Saved loan with *{pending_action.get('person', 'the person')}* without a fixed return date."
             return "Understood, left without a deadline."
         if intent == "update_task":
             action = str(fields.get("action") or "").casefold()
@@ -538,14 +720,14 @@ class GroqService:
                 return f"I couldn't identify the exact task to update: {title}."
             if action in {"complete", "done", "finish"}:
                 memory_service.complete_task(target["id"])
-                return f"✅ Marked task *{target['title']}* as complete."
+                return f"Marked task *{target['title']}* as complete."
             if action in {"delete", "remove"}:
                 memory_service.delete_task(target["id"])
-                return f"🗑️ Removed task *{target['title']}*."
+                return f"Removed task *{target['title']}*."
             due_date = fields.get("due_date")
             if due_date:
                 updated = memory_service.update_task_deadline(target["id"], str(due_date))
-                return f"⏰ Updated deadline for *{updated['title']}* to *{updated['due_date']}*."
+                return f"Updated deadline for *{updated['title']}* to *{updated['due_date']}*."
             return f"No change made to task *{target['title']}*."
         if intent == "add_due_payment":
             title = fields.get("title")
@@ -827,9 +1009,94 @@ class GroqService:
             "financial",
             lower,
         )
-        last_assistant_message = self._last_assistant_message(session_id)
+        pending_action = memory_service.get_pending_action(session_id)
+        if pending_action and pending_action.get("type") == "set_habit_schedule":
+            if lower in {"cancel", "stop", "abort", "nevermind", "never mind", "none"}:
+                title = pending_action.get("habit_title", "habit")
+                memory_service.clear_pending_action(session_id)
+                return f"Cancelled habit setup for *{title}*."
+            habit_title = pending_action.get("habit_title", "New Habit")
+            parsed_days = habit_service.parse_days(msg)
+            parsed_time = habit_service.parse_reminder_time(msg)
+            habit = habit_service.add_habit(
+                title=habit_title,
+                days=parsed_days,
+                reminder_time=parsed_time,
+            )
+            memory_service.clear_pending_action(session_id)
+            sheet_note = "\nSynced to Google Sheet." if habit.get("synced_to_sheet") else ""
+            return (
+                f"*Habit Created: {habit['title']}*\n"
+                f"• Schedule: {', '.join(habit['days'])}\n"
+                f"• Reminder: {habit['reminder_time'] or 'None'}\n"
+                f"• Current Streak: {habit['streak']} days{sheet_note}\n"
+                f"Reply '{habit['title']} done' anytime to record completion."
+            )
 
         pending_action = memory_service.get_pending_action(session_id)
+        if pending_action and pending_action.get("type") in {
+            "set_task_deadline",
+            "set_loan_due_date",
+        }:
+            if lower in {"none", "skip", "no deadline", "not decided", "no date"}:
+                action_type = pending_action.get("type")
+                memory_service.clear_pending_action(session_id)
+                if action_type == "set_task_deadline":
+                    return f"Saved task *{pending_action.get('title', 'Task')}* without a deadline."
+                return (
+                    f"Saved loan with *{pending_action.get('person', 'the person')}* "
+                    "without a fixed return date."
+                )
+
+            deadline_patterns = [
+                r"\btomorrow\b", r"\btonight\b", r"\btoday\b", r"\bmonday\b", r"\btuesday\b",
+                r"\bwednesday\b", r"\bthursday\b", r"\bfriday\b", r"\bsaturday\b", r"\bsunday\b",
+                r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b",
+                r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b",
+                r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2}(?:st|nd|rd|th)?\b",
+                r"\b\d{1,2}(?:st|nd|rd|th)?\s*(?:deadline|due)\b",
+                r"\b(?:deadline|due)\s+\d{1,2}(?:st|nd|rd|th)?\b",
+                r"\bnext week\b", r"\bby\s+[a-z0-9]+\b", r"\bdue\s+[a-z0-9]+\b",
+                r"\b\d{4}-\d{2}-\d{2}\b",
+            ]
+            is_numeric_date = re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)?", lower) is not None
+            if is_numeric_date or _looks_like_deadline_reply(msg, deadline_patterns):
+                if pending_action.get("type") == "set_task_deadline":
+                    task_id = pending_action.get("task_id")
+                    updated = (
+                        memory_service.update_task_deadline(task_id, msg)
+                        if isinstance(task_id, int)
+                        else None
+                    )
+                else:
+                    loan_id = pending_action.get("loan_id")
+                    updated = (
+                        expense_service.update_loan_due_date(loan_id, msg)
+                        if isinstance(loan_id, int)
+                        else None
+                    )
+                memory_service.clear_pending_action(session_id)
+                if updated:
+                    if pending_action.get("type") == "set_loan_due_date":
+                        return (
+                            f"*Due Date Set for Loan #{updated['id']}:**\n"
+                            f"• Person: *{updated['person']}* (Rs. {updated['amount_left']:,.0f})\n"
+                            f"• Return Due Date: *{updated['due_date']}*\n"
+                            "Saved as the due date. Automatic reminders are not enabled."
+                        )
+                    return (
+                        f"*Deadline Set for Task #{updated['id']}:**\n"
+                        f"• Task: *{updated['title']}*\n"
+                        f"• Deadline: *{updated['due_date']}*\n"
+                        f"• Priority: *{updated['priority'].capitalize()}*\n"
+                        "Automatic reminders are not enabled."
+                    )
+
+                return "I couldn't find that pending task, so I didn't set a deadline."
+
+            memory_service.clear_pending_action(session_id)
+            pending_action = None
+
         if lower in {"yes", "yes please", "confirm", "confirmed", "do it"}:
             if not pending_action:
                 return "I don't have a pending change to confirm, so I haven't changed anything."
@@ -839,7 +1106,7 @@ class GroqService:
                 count = expense_service.clear_all_expenses()
                 balance = expense_service.get_wallet_balance()
                 return (
-                    f"✅ Cleared {count} local expense-history entr{'y' if count == 1 else 'ies'}.\n"
+                    f"Cleared {count} local expense-history entr{'y' if count == 1 else 'ies'}.\n"
                     f"Wallet cash remains Rs. {balance:,.0f}; income, loan records, and Google Sheets were not changed."
                 )
             if action_type == "delete_task":
@@ -852,21 +1119,21 @@ class GroqService:
             if action_type == "delete_goal":
                 success = memory_service.delete_goal(int(pending_action["id"]))
                 return (
-                    f"✅ Removed goal *{pending_action['title']}*."
+                    f"Removed goal *{pending_action['title']}*."
                     if success
                     else "That goal no longer exists; nothing was removed."
                 )
             if action_type == "delete_assignment":
                 success = academic_service.delete_assignment(int(pending_action["id"]))
                 return (
-                    f"✅ Removed assignment *{pending_action['title']}*."
+                    f"Removed assignment *{pending_action['title']}*."
                     if success
                     else "That assignment no longer exists; nothing was removed."
                 )
             if action_type == "delete_recurring_bill":
                 success = expense_service.delete_recurring_bill(int(pending_action["id"]))
                 return (
-                    f"✅ Removed recurring bill *{pending_action['title']}*. "
+                    f"Removed recurring bill *{pending_action['title']}*. "
                     "Past transactions and wallet cash were not changed."
                     if success
                     else "That recurring bill no longer exists; nothing was removed."
@@ -1057,7 +1324,7 @@ class GroqService:
         if tx:
             tx_type = tx.get("type")
             sheet_note = (
-                "\n📊 *Synced to Google Sheet ('Finnaces')!*"
+                "\n*Synced to Google Sheet ('Finnaces')!*"
                 if tx.get("synced_to_sheet")
                 else "\nSaved locally; Google Sheets sync is not configured or failed."
             )
@@ -1110,51 +1377,67 @@ class GroqService:
             if tx_type == "DuePayment":
                 due = tx.get("due_date") or "no due date set"
                 return (
-                    f"✅ Recorded one-off payment *{tx['title']}*: Rs. {tx['amount']:,.0f} "
+                    f"Recorded one-off payment *{tx['title']}*: Rs. {tx['amount']:,.0f} "
                     f"(due {due}). This is not a recurring bill."
                 )
 
             if tx_type == "WalletSet":
                 return (
-                    f"💳 **Cash in Hand (Wallet) Updated:**\n"
+                    f"*Cash in Hand (Wallet) Updated:*\n"
                     f"• Current Balance: *Rs. {tx['amount']:,.0f}*\n"
                     f"All new expenses will deduct directly from this cash amount."
                 )
 
             if tx_type == "CashAdded":
                 return (
-                    f"💰 **Cash Added (+Rs. {tx['amount']:,.0f}):**\n"
+                    f"*Cash Added (+Rs. {tx['amount']:,.0f}):**\n"
                     f"• Note: *{tx['description']}*\n"
                     f"• Current Wallet Cash: *Rs. {tx['wallet_balance']:,.0f}*{sheet_note}"
                 )
 
             if tx_type == "Expense":
                 return (
-                    f"💸 **Expense Recorded (-Rs. {tx['amount']:,.0f}):**\n"
+                    f"*Expense Recorded (-Rs. {tx['amount']:,.0f}):**\n"
                     f"• Item: *{tx['description']}* ({tx.get('category', 'General')})\n"
                     f"• Remaining Wallet Cash: *Rs. {tx['wallet_balance']:,.0f}*{sheet_note}"
                 )
 
             if tx_type == "LoanBorrowed":
+                memory_service.set_pending_action(
+                    session_id,
+                    {
+                        "type": "set_loan_due_date",
+                        "loan_id": tx["id"],
+                        "person": tx["person"],
+                    },
+                )
                 return (
-                    f"🤝 **Loan / Udhaar Borrowed (+Rs. {tx['amount']:,.0f}):**\n"
+                    f"*Loan / Udhaar Borrowed (+Rs. {tx['amount']:,.0f}):**\n"
                     f"• Lender: *{tx['person']}*\n"
                     f"• Amount Added to Wallet Cash: *Rs. {tx['wallet_balance']:,.0f}*\n\n"
-                    f"⏰ When do you have to return this to {tx['person']}? (e.g. Next Friday, 5th Dec?)"
+                    f"When do you have to return this to {tx['person']}? (e.g. Next Friday, 5th Dec?)"
                 )
 
             if tx_type == "LoanLent":
+                memory_service.set_pending_action(
+                    session_id,
+                    {
+                        "type": "set_loan_due_date",
+                        "loan_id": tx["id"],
+                        "person": tx["person"],
+                    },
+                )
                 return (
-                    f"🤝 **Loan Given Out (-Rs. {tx['amount']:,.0f}):**\n"
+                    f"*Loan Given Out (-Rs. {tx['amount']:,.0f}):**\n"
                     f"• Lent to: *{tx['person']}*\n"
                     f"• Remaining Wallet Cash: *Rs. {tx['wallet_balance']:,.0f}*\n\n"
-                    f"⏰ When should {tx['person']} return this money back to you?"
+                    f"When should {tx['person']} return this money back to you?"
                 )
 
             if tx_type == "LoanRepaid":
-                status_str = f"Remaining to pay {tx['person']}: *Rs. {tx['amount_left']:,.0f}*" if tx['amount_left'] > 0 else f"🎉 Loan with {tx['person']} is now **100% Settled & Fully Paid!**"
+                status_str = f"Remaining to pay {tx['person']}: *Rs. {tx['amount_left']:,.0f}*" if tx['amount_left'] > 0 else f"Loan with {tx['person']} is now *100% Settled & Fully Paid!*"
                 return (
-                    f"✅ **Loan Repayment Recorded (-Rs. {tx['paid_amount']:,.0f}):**\n"
+                    f"*Loan Repayment Recorded (-Rs. {tx['paid_amount']:,.0f}):**\n"
                     f"• Paid to: *{tx['person']}*\n"
                     f"• {status_str}\n"
                     f"• Updated Wallet Balance: *Rs. {tx['wallet_balance']:,.0f}*\n"
@@ -1163,7 +1446,7 @@ class GroqService:
 
             if tx_type == "Recurring":
                 return (
-                    f"📅 **Recurring Commitment Registered:**\n"
+                    f"*Recurring Commitment Registered:*\n"
                     f"• Obligation: *{tx['title']}*\n"
                     f"• Amount: *Rs. {tx['amount']:,.0f}*\n"
                     f"• Due Day: Every {ordinal(tx['due_day'])} of the month\n"
@@ -1180,35 +1463,7 @@ class GroqService:
             return "I haven't logged anything yet. Please tell me the amount and what it was spent on."
 
         if lower in {"none", "no deadline", "no date", "not set", "not decided", "skip", "no need"}:
-            pending_task = memory_service.get_latest_pending_deadline_task()
-            if pending_task and "what is the exact deadline?" in last_assistant_message:
-                return f"✅ Task *{pending_task['title']}* saved without a deadline."
-            pending_loan = expense_service.get_pending_due_date_loan()
-            if pending_loan and ("when do you have to return" in last_assistant_message or "when should " in last_assistant_message):
-                return f"✅ Loan with *{pending_loan['person']}* saved without a fixed return date."
             return "Understood, left without a deadline."
-
-        # 2. Accept a loan due date only when this conversation just asked for one.
-        pending_loan = expense_service.get_pending_due_date_loan()
-        if pending_loan and (
-            "when do you have to return" in last_assistant_message
-            or "when should " in last_assistant_message and "return this money" in last_assistant_message
-        ):
-            time_patterns = [
-                r"\btomorrow\b", r"\btonight\b", r"\btoday\b", r"\bmonday\b", r"\btuesday\b",
-                r"\bwednesday\b", r"\bthursday\b", r"\bfriday\b", r"\bsaturday\b", r"\bsunday\b",
-                r"\b\d{1,2}(?:st|nd|rd|th)?\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\b",
-                r"\bnext week\b", r"\bmonth end\b", r"\b1st\b"
-            ]
-            if _looks_like_deadline_reply(msg, time_patterns):
-                updated_loan = expense_service.update_loan_due_date(pending_loan["id"], msg)
-                if updated_loan:
-                    return (
-                        f"📅 **Due Date Set for Loan #{updated_loan['id']}:**\n"
-                        f"• Person: *{updated_loan['person']}* (Rs. {updated_loan['amount_left']:,.0f})\n"
-                        f"• Return Due Date: *{updated_loan['due_date']}*\n"
-                        f"Saved as the due date. Automatic reminders are not enabled."
-                    )
 
         # 3. Undo / Delete Transactions or Reset
         if lower in ["undo", "undo last", "undo expense", "delete last expense", "delete last transaction", "undo transaction"]:
@@ -1219,7 +1474,7 @@ class GroqService:
             if del_tx:
                 wb = expense_service.get_wallet_balance()
                 return (
-                    f"🗑️ **Last Transaction Removed & Reverted:**\n"
+                    f"*Last Transaction Removed & Reverted:*\n"
                     f"• Removed: *{del_tx['description']}* (Rs. {del_tx['amount']:,.0f})\n"
                     f"• Updated Wallet Balance: *Rs. {wb:,.0f}*"
                 )
@@ -1233,7 +1488,7 @@ class GroqService:
             except ValueError as exc:
                 return f"I couldn't safely delete that transaction: {exc}"
             if ok:
-                return f"🗑️ Transaction #{tx_id} deleted from your local history."
+                return f"Transaction #{tx_id} deleted from your local history."
             return f"Transaction #{tx_id} not found."
 
         # 4. Authoritative financial queries
@@ -1371,7 +1626,7 @@ class GroqService:
             task_id = int(complete_match.group(1))
             success = memory_service.complete_task(task_id)
             if success:
-                return f"🎉 **Task #{task_id} Completed!** Great job!"
+                return f"*Task #{task_id} Completed!* Great job!"
             existing_task = next(
                 (
                     item for item in memory_service.list_tasks(include_completed=True)
@@ -1382,6 +1637,102 @@ class GroqService:
             if existing_task and existing_task.get("completed"):
                 return f"Task #{task_id} is already marked complete."
             return f"Task #{task_id} not found. Say *'my tasks'* to see active tasks."
+
+        # Habit tracking commands
+        if lower in {"my habits", "habits", "list habits", "show habits", "habit tracker"}:
+            habits = habit_service.list_habits()
+            if not habits:
+                return "*Habit Tracker*\nNo habits are currently being tracked. Reply 'add habit <name>' to start."
+            lines = ["*Habit Tracker Summary:*"]
+            for h in habits:
+                rem = f" | Reminder: {h['reminder_time']}" if h.get("reminder_time") else " | Reminder: None"
+                lines.append(f"• *{h['title']}* — Schedule: {', '.join(h.get('days', []))}{rem} | Streak: {h.get('streak', 0)} days")
+            return "\n".join(lines)
+
+        del_habit_match = re.match(r"^(?:delete|remove)\s+habit\s+(.+)$", msg, re.IGNORECASE)
+        if del_habit_match:
+            target_title = del_habit_match.group(1).strip()
+            target = habit_service.find_habit_by_title(target_title)
+            if target:
+                habit_service.delete_habit(target["id"])
+                return f"Removed habit *{target['title']}*."
+            return f"I couldn't find a habit named '{target_title}' to remove."
+
+        done_match = re.match(
+            r"^(?:mark\s+)?(?:habit\s+)?(.+?)\s+(?:done|completed|finished)$|^(?:done|completed)\s+(?:habit\s+)?(.+)$",
+            msg,
+            re.IGNORECASE,
+        )
+        if done_match:
+            candidate_title = (done_match.group(1) or done_match.group(2) or "").strip()
+            # Exclude known task/bill words
+            if candidate_title.lower() not in {"task", "todo", "assignment", "bill", "rent", "loan"}:
+                matched = habit_service.find_habit_by_title(candidate_title)
+                if matched:
+                    logged = habit_service.log_habit(matched["id"])
+                    sheet_note = "\nSynced to Google Sheet." if logged.get("synced_to_sheet") else ""
+                    return (
+                        f"*Habit Completed: {logged['title']}*\n"
+                        f"• Today's Status: Completed\n"
+                        f"• Current Streak: {logged['streak']} days{sheet_note}\n"
+                        "Great job maintaining your consistency."
+                    )
+
+        habit_match = re.match(
+            r"^(?:habit|(?:add|create|new|start|track)\s+(?:(?:this|a|the)\s+)?(?:new\s+)?habit)\s*[:;,.!-]?\s*(.*)$",
+            msg,
+            re.IGNORECASE,
+        )
+        if habit_match:
+            raw_habit = habit_match.group(1).strip().strip(" :;,.!-")
+            if not raw_habit:
+                return "What habit would you like to track? For example: `add habit gym`."
+
+            has_time = habit_service.parse_reminder_time(raw_habit) is not None
+            has_days = bool(
+                re.search(
+                    r"\b(?:daily|everyday|every\s+day|weekdays?|weekends?|mon|tue|wed|thu|fri|sat|sun)\b",
+                    raw_habit.lower(),
+                )
+            )
+
+            if not has_time and not has_days:
+                # Interactive setup mode
+                memory_service.set_pending_action(
+                    session_id,
+                    {
+                        "type": "set_habit_schedule",
+                        "habit_title": raw_habit,
+                    },
+                )
+                return (
+                    f"*Habit Setup: {raw_habit}*\n"
+                    "Which days do you want to track this? (e.g., Everyday, Weekdays, or Mon/Wed/Fri)\n"
+                    "And what time should I remind you? (e.g., 07:00 AM, 06:00 PM, or none)"
+                )
+
+            # Schedule included in message
+            parsed_days = habit_service.parse_days(raw_habit)
+            parsed_time = habit_service.parse_reminder_time(raw_habit)
+            # Clean title
+            clean_title = re.split(
+                r"\b(?:everyday|daily|every\s+day|weekdays?|weekends?|on\s+|at\s+)\b",
+                raw_habit,
+                flags=re.IGNORECASE,
+            )[0].strip(" :;,.!-") or raw_habit
+            habit = habit_service.add_habit(
+                title=clean_title,
+                days=parsed_days,
+                reminder_time=parsed_time,
+            )
+            sheet_note = "\nSynced to Google Sheet." if habit.get("synced_to_sheet") else ""
+            return (
+                f"*Habit Added: {habit['title']}*\n"
+                f"• Schedule: {', '.join(habit['days'])}\n"
+                f"• Reminder: {habit['reminder_time'] or 'None'}\n"
+                f"• Current Streak: {habit['streak']} days{sheet_note}\n"
+                f"Reply '{habit['title']} done' anytime to record completion."
+            )
 
         completion_title = re.search(
             r"^(?:mark|complete|finish|set)\s+(?:the\s+)?(?P<title>.+?)\s+"
@@ -1427,7 +1778,7 @@ class GroqService:
                 success = academic_service.set_assignment_status(item["id"], "submitted") is not None
             if not success:
                 return "I couldn't update that item; no status was changed."
-            return f"✅ Marked {kind} *{item['title']}* complete."
+            return f"Marked {kind} *{item['title']}* complete."
 
         removal_match = re.search(
             r"^(?:remove|delete)\s+(?:the\s+|my\s+)?"
@@ -1465,26 +1816,6 @@ class GroqService:
             )
             return f"Confirm removing {kind} *{item['title']}*? Reply yes or no."
 
-        # 6. Accept a task deadline only if this conversation just asked for one.
-        pending_task = memory_service.get_latest_pending_deadline_task()
-        if pending_task and "what is the exact deadline?" in last_assistant_message:
-            time_patterns = [
-                r"\btomorrow\b", r"\btonight\b", r"\btoday\b", r"\bmonday\b", r"\btuesday\b",
-                r"\bwednesday\b", r"\bthursday\b", r"\bfriday\b", r"\bsaturday\b", r"\bsunday\b",
-                r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", r"\bnext week\b",
-                r"\bby\s+[a-z0-9]+\b", r"\bdue\s+[a-z0-9]+\b", r"\b\d{4}-\d{2}-\d{2}\b"
-            ]
-            if _looks_like_deadline_reply(msg, time_patterns):
-                updated = memory_service.update_task_deadline(pending_task["id"], msg)
-                if updated:
-                    return (
-                        f"⏰ **Deadline Set for Task #{updated['id']}:**\n"
-                        f"• Task: *{updated['title']}*\n"
-                        f"• Deadline: *{updated['due_date']}*\n"
-                        f"• Priority: *{updated['priority'].capitalize()}*\n"
-                        "Automatic reminders are not enabled."
-                    )
-
         # 6. Add Goal pattern
         goal_match = re.match(r"^(?:goal|add goal|my goal is|save goal):\s*(.+)$", msg, re.IGNORECASE)
         if goal_match:
@@ -1509,7 +1840,7 @@ class GroqService:
                 else "Saved locally; Google Sheets sync is not configured or failed."
             )
             return (
-                f"🎯 **Goal Registered:**\n"
+                f"*Goal Registered:*\n"
                 f"• Goal: *{new_goal['title']}*\n"
                 f"• Target Date: *{new_goal['target_date']}*\n"
                 f"• Priority: *High*\n{sheet_note}\n\n"
@@ -1557,16 +1888,24 @@ class GroqService:
 
             if deadline:
                 return (
-                    f"✅ **Task Added:**\n"
+                    f"*Task Added:*\n"
                     f"• Task: *{new_task['title']}* (ID #{new_task['id']})\n"
                     f"• Deadline: *{new_task['due_date']}*\n"
                     f"• Priority: *{new_task['priority'].capitalize()}*\n"
                     "Automatic reminders are not enabled."
                 )
             else:
+                memory_service.set_pending_action(
+                    session_id,
+                    {
+                        "type": "set_task_deadline",
+                        "task_id": new_task["id"],
+                        "title": new_task["title"],
+                    },
+                )
                 return (
-                    f"📝 **Task Registered:** *{new_task['title']}* (ID #{new_task['id']})\n"
-                    f"⏰ What is the exact deadline? I can store it, but automatic reminders are not enabled."
+                    f"*Task Registered:* *{new_task['title']}* (ID #{new_task['id']})\n"
+                    f"What is the exact deadline? I can store it, but automatic reminders are not enabled."
                 )
 
         # 8. List tasks, assignments, and goals from their authoritative stores.
@@ -1633,7 +1972,7 @@ class GroqService:
             parts = msg.split(":", 1)
             content = parts[1].strip()
             item = academic_service.add_assignment(title=content, course="Coursework", source="WhatsApp / Chat")
-            return f"🎓 Assignment recorded (ID #{item['id']}): \"{content}\". Added to your deadlines tracker!"
+            return f"Assignment recorded (ID #{item['id']}): \"{content}\". Added to your deadlines tracker!"
 
         # 10. Search only the email data that is actually available to this service.
         if re.search(r"\b(?:email|emails|inbox|mailbox)\b", lower):
@@ -1778,7 +2117,7 @@ class GroqService:
                 return "Please include the note text after `note:`."
             title = content[:30] + ("..." if len(content) > 30 else "")
             note = memory_service.add_note(title=title, content=content, category="user_note")
-            return f"📝 Note saved successfully (ID #{note['id']}): \"{content}\""
+            return f"Note saved successfully (ID #{note['id']}, {note['created_at']}): \"{content}\""
 
         # 13. List Notes pattern
         if lower in ["my notes", "show notes", "list notes", "get notes", "view notes"]:
@@ -1786,7 +2125,7 @@ class GroqService:
             if not notes:
                 return "You have no saved notes yet. You can say 'note: your text here' to save one."
             lines = [f"• [#{n['id']}] {n['title']}: {n['content']}" for n in notes]
-            return "📝 **Your Saved Notes:**\n" + "\n".join(lines)
+            return "*Your Saved Notes:*\n" + "\n".join(lines)
 
         if lower in {"yes", "yes please", "confirm", "confirmed", "do it", "no", "no thanks", "cancel", "never mind", "nevermind"}:
             return "I don't have a pending confirmation, so no change was made."
@@ -1836,23 +2175,51 @@ class GroqService:
             re.search(r"\b(?:latest|newest|most\s+recent)\b.*\b(?:email|mail|inbox)\b", lower_message)
             or re.search(r"\b(?:email|mail|inbox)\b.*\b(?:latest|newest|most\s+recent)\b", lower_message)
         )
+        pending_action_curr = memory_service.get_pending_action(session_id)
+        is_direct_habit_request = bool(
+            re.match(
+                r"^(?:habits?|(?:add|create|new|start|track|delete|remove)\s+habit|my\s+habits|list\s+habits)\b",
+                lower_message,
+            )
+            or (
+                pending_action_curr
+                and pending_action_curr.get("type") == "set_habit_schedule"
+            )
+            or bool(
+                re.search(r"\b(?:done|completed|finished)\b", lower_message)
+                and habit_service.find_habit_by_title(
+                    re.sub(r"\b(?:done|completed|finished|mark|habit)\b", "", lower_message).strip()
+                )
+            )
+        )
         is_direct_task_request = bool(
             re.match(
                 r"^(?:task|todo|(?:add|dd|create|save)\b.*\b(?:task|taks)\b|remind\s+me\s+to\b)",
                 lower_message,
             )
         )
-        if is_email_detail_request or is_latest_email_request or is_direct_task_request:
+        is_explicit_note_request = bool(
+            re.match(r"^(?:note|save\s+note|remember)\s*:", lower_message)
+        )
+        if (
+            is_email_detail_request
+            or is_latest_email_request
+            or is_direct_habit_request
+            or is_direct_task_request
+            or is_explicit_note_request
+        ):
             reply = self._execute_intent_action(user_message, session_id)
             if reply:
-                if is_direct_task_request:
+                if is_direct_habit_request:
+                    active_model = "local-habit-record"
+                elif is_direct_task_request:
                     active_model = "local-task-record"
                 elif is_email_detail_request or is_latest_email_request:
                     active_model = "local-email-record"
+                elif is_explicit_note_request:
+                    active_model = "local-note-record"
                 else:
                     active_model = "local-record"
-                memory_service.save_chat_message(session_id, "user", user_message, source)
-                memory_service.save_chat_message(session_id, "assistant", reply, source)
                 return {
                     "response": reply,
                     "model": active_model,
@@ -1875,7 +2242,11 @@ class GroqService:
             active_model = "error"
         else:
             try:
-                reply = self._execute_interpreted_intent(interpretation, session_id)
+                reply = self._execute_interpreted_intent(
+                    interpretation,
+                    session_id,
+                    user_message,
+                )
             except Exception:
                 logger.exception("The interpreted request could not be completed safely.")
                 reply = (
@@ -1883,8 +2254,6 @@ class GroqService:
                     "Please check the saved record before retrying."
                 )
 
-        memory_service.save_chat_message(session_id, "user", user_message, source)
-        memory_service.save_chat_message(session_id, "assistant", reply, source)
         return {
             "response": reply,
             "model": active_model,
