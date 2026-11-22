@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -20,6 +20,9 @@ class AlertService:
         self.history_file: Path = self.data_dir / "sent_class_alerts.json"
         self.timezone_name: str = getattr(settings, "TIMEZONE", "Asia/Karachi")
         self.lead_time_minutes: int = 10
+        self.active_start_hour: int = 6   # 06:00 AM
+        self.active_end_hour: int = 22    # 10:00 PM
+        self.check_minute: int = 50       # Run at XX:50 (10 mins before XX:00)
         self._running: bool = False
         self._task: Optional[asyncio.Task] = None
         self._sent_keys: set = self._load_history()
@@ -45,7 +48,6 @@ class AlertService:
         try:
             self.history_file.parent.mkdir(parents=True, exist_ok=True)
             temp = self.history_file.with_suffix(".json.tmp")
-            # Keep history to last 200 alerts
             history_list = list(self._sent_keys)[-200:]
             temp.write_text(json.dumps(history_list, indent=2), encoding="utf-8")
             temp.replace(self.history_file)
@@ -58,17 +60,14 @@ class AlertService:
         Extracts (hour, minute) in 24-hour format from strings like:
         '04:00 PM - 05:00 PM (16:00 - 17:00)' -> (16, 0)
         '02:00 PM - 03:00 PM (14:00 - 15:00)' -> (14, 0)
-        '08:30 AM - 10:00 AM' -> (8, 30)
         """
         if not time_str:
             return None
 
-        # Try 24h format in parentheses first: (16:00 - 17:00)
         match_24 = re.search(r"\((\d{1,2}):(\d{2})", time_str)
         if match_24:
             return int(match_24.group(1)), int(match_24.group(2))
 
-        # Fallback to standard 12-hour: 04:00 PM
         match_12 = re.search(r"(\d{1,2}):(\d{2})\s*(AM|PM)", time_str, re.IGNORECASE)
         if match_12:
             hour = int(match_12.group(1))
@@ -98,10 +97,33 @@ class AlertService:
             f"📋 *Type:* {class_type}"
         )
 
+    def get_next_run_time(self, current_time: Optional[datetime] = None) -> datetime:
+        """
+        Computes the next XX:50 check time between 06:00 AM and 10:00 PM.
+        If it's past 09:50 PM, schedules for tomorrow at 06:50 AM.
+        """
+        now = current_time or datetime.now(self._get_tz())
+
+        # If before 06:50 AM today
+        if now.hour < self.active_start_hour or (now.hour == self.active_start_hour and now.minute < self.check_minute):
+            return now.replace(hour=self.active_start_hour, minute=self.check_minute, second=0, microsecond=0)
+
+        # If at or after 09:50 PM (21:50) today, sleep until 06:50 AM tomorrow
+        last_check_hour = self.active_end_hour - 1  # 21:50
+        if now.hour > last_check_hour or (now.hour == last_check_hour and now.minute >= self.check_minute):
+            tomorrow = now + timedelta(days=1)
+            return tomorrow.replace(hour=self.active_start_hour, minute=self.check_minute, second=0, microsecond=0)
+
+        # Daytime (between 06:50 AM and 21:50 PM)
+        if now.minute < self.check_minute:
+            return now.replace(minute=self.check_minute, second=0, microsecond=0)
+        else:
+            next_hour = now + timedelta(hours=1)
+            return next_hour.replace(minute=self.check_minute, second=0, microsecond=0)
+
     def check_and_send_alerts(self, current_time: Optional[datetime] = None) -> List[Dict[str, Any]]:
         """
-        Inspects today's class schedule and sends WhatsApp alerts for classes
-        starting within the lead time window (default 10 minutes).
+        Checks today's classes and sends alerts for classes starting within 10 minutes.
         """
         now = current_time or datetime.now(self._get_tz())
         day_name = now.strftime("%A")
@@ -121,10 +143,8 @@ class AlertService:
             class_dt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
             diff_seconds = (class_dt - now).total_seconds()
 
-            # Window: Class starts within 10 minutes (with 45s grace buffer) and has not started yet
-            # 0 < diff_seconds <= (10 * 60 + 45) -> within ~10m45s prior to start
-            lead_seconds = self.lead_time_minutes * 60
-            if 0 < diff_seconds <= (lead_seconds + 45):
+            # Window: Class starts within 10 minutes (with 45s grace) and hasn't started yet
+            if 0 < diff_seconds <= (self.lead_time_minutes * 60 + 45):
                 alert_key = f"{now.strftime('%Y-%m-%d')}_{c.get('subject')}_{hour:02d}:{minute:02d}"
                 if alert_key in self._sent_keys:
                     continue
@@ -158,15 +178,45 @@ class AlertService:
         return alerts_sent
 
     async def start_alert_loop(self):
-        """Runs the background loop checking every 30 seconds for upcoming classes."""
+        """
+        Runs precision scheduled checks at XX:50 between 06:00 AM and 10:00 PM.
+        Zero tight loops or 30-second spinning.
+        """
         self._running = True
-        logger.info(f"Class alert background monitor started (Target: {self.lead_time_minutes} min prior, TZ: {self.timezone_name}).")
+        logger.info(
+            f"Class alert scheduler active (Hours: {self.active_start_hour}:00 to {self.active_end_hour}:00, "
+            f"Run at minute :{self.check_minute}, TZ: {self.timezone_name})."
+        )
+
+        # Initial catch-up check on boot
+        try:
+            self.check_and_send_alerts()
+        except Exception as exc:
+            logger.error(f"Error during boot catch-up check: {exc}")
+
         while self._running:
+            now = datetime.now(self._get_tz())
+            next_run = self.get_next_run_time(now)
+            sleep_seconds = max(2.0, (next_run - now).total_seconds())
+
+            logger.info(
+                f"Class alert scheduled next for {next_run.strftime('%Y-%m-%d %I:%M %p')} "
+                f"(sleeping for {int(sleep_seconds // 60)}m {int(sleep_seconds % 60)}s)"
+            )
+
+            try:
+                await asyncio.sleep(sleep_seconds)
+            except asyncio.CancelledError:
+                break
+
+            if not self._running:
+                break
+
+            # Woke up at target time: execute alert check
             try:
                 self.check_and_send_alerts()
             except Exception as exc:
-                logger.error(f"Unexpected error in class alert monitor: {exc}", exc_info=True)
-            await asyncio.sleep(30)
+                logger.error(f"Error in class alert run: {exc}", exc_info=True)
 
     def stop_alert_loop(self):
         self._running = False

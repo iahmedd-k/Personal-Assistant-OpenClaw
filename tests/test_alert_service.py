@@ -33,6 +33,34 @@ class TestAlertService(unittest.TestCase):
         self.assertIsNone(self.service.parse_class_start_time(""))
         self.assertIsNone(self.service.parse_class_start_time(None))
 
+    def test_get_next_run_time_daytime_before_50(self):
+        tz = ZoneInfo("Asia/Karachi")
+        # At 14:15 -> next check should be 14:50 today
+        current = datetime(2026, 11, 23, 14, 15, 0, tzinfo=tz)
+        next_run = self.service.get_next_run_time(current)
+        self.assertEqual(next_run, datetime(2026, 11, 23, 14, 50, 0, tzinfo=tz))
+
+    def test_get_next_run_time_daytime_after_50(self):
+        tz = ZoneInfo("Asia/Karachi")
+        # At 14:55 -> next check should be 15:50 today
+        current = datetime(2026, 11, 23, 14, 55, 0, tzinfo=tz)
+        next_run = self.service.get_next_run_time(current)
+        self.assertEqual(next_run, datetime(2026, 11, 23, 15, 50, 0, tzinfo=tz))
+
+    def test_get_next_run_time_early_morning(self):
+        tz = ZoneInfo("Asia/Karachi")
+        # At 03:00 AM -> next check should be 06:50 AM today
+        current = datetime(2026, 11, 23, 3, 0, 0, tzinfo=tz)
+        next_run = self.service.get_next_run_time(current)
+        self.assertEqual(next_run, datetime(2026, 11, 23, 6, 50, 0, tzinfo=tz))
+
+    def test_get_next_run_time_night_after_cutoff(self):
+        tz = ZoneInfo("Asia/Karachi")
+        # At 22:30 (10:30 PM) -> next check should be 06:50 AM tomorrow
+        current = datetime(2026, 11, 23, 22, 30, 0, tzinfo=tz)
+        next_run = self.service.get_next_run_time(current)
+        self.assertEqual(next_run, datetime(2026, 11, 24, 6, 50, 0, tzinfo=tz))
+
     def test_format_alert_message(self):
         class_info = {
             "subject": "Parallel and Distributed Computing (CS426)",
