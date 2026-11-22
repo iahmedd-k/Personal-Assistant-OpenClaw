@@ -264,6 +264,8 @@ async function startWhatsAppBridge() {
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    console.log(`[WhatsApp] Message upsert received (type=${type}, count=${messages.length}).`);
+
     for (const msg of messages) {
       const remoteJid = msg.key?.remoteJid || '';
       const remoteCleanNumber = normalizeWhatsAppId(remoteJid);
@@ -274,10 +276,16 @@ async function startWhatsAppBridge() {
         isConnectedAccount,
         bridgeStartedAt,
       })) {
+        console.log(
+          `[WhatsApp] Ignored message upsert (type=${type}, connected_account=${isConnectedAccount}, from_me=${msg.key?.fromMe === true}).`,
+        );
         continue;
       }
 
-      if (!msg.message) continue;
+      if (!msg.message) {
+        console.log('[WhatsApp] Accepted message has no content payload.');
+        continue;
+      }
       const msgId = msg.key.id;
       if (!msgId || sentMessageIds.has(msgId) || processedMessageIds.has(msgId)) continue;
 
@@ -289,7 +297,7 @@ async function startWhatsAppBridge() {
 
       // Only respond to configured owner IDs, never strangers or other contacts.
       if (!isFromOwner) {
-        // Silently ignore messages from any other number
+        console.log('[WhatsApp] Ignored message from a non-owner sender.');
         continue;
       }
       processedMessageIds.add(msgId);
@@ -303,7 +311,10 @@ async function startWhatsAppBridge() {
                    msg.message.imageMessage?.caption ||
                    '';
 
-      if (!text || !text.trim()) continue;
+      if (!text || !text.trim()) {
+        console.log('[WhatsApp] Authorized message has no supported text content.');
+        continue;
+      }
 
       console.log('\nReceived an authorized WhatsApp text message.');
 
