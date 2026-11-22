@@ -74,3 +74,24 @@ async def trigger_alert_check():
     from app.services.alert_service import alert_service
     alerts = alert_service.check_and_send_alerts()
     return {"success": True, "checked_at": datetime.now().isoformat(), "alerts_triggered": alerts}
+
+@router.get("/reminders/preview")
+async def preview_reminders():
+    from app.services.alert_service import alert_service
+    return {
+        "morning_reminder_preview": alert_service.format_morning_reminder(),
+        "night_reminder_preview": alert_service.format_night_reminder(),
+        "next_scheduled_event": alert_service.get_next_run_time().isoformat()
+    }
+
+@router.post("/reminders/morning")
+async def trigger_morning_reminder():
+    from app.services.alert_service import alert_service
+    res = alert_service.send_morning_reminder()
+    return {"success": True, "result": res}
+
+@router.post("/reminders/night")
+async def trigger_night_reminder():
+    from app.services.alert_service import alert_service
+    res = alert_service.send_night_reminder()
+    return {"success": True, "result": res}

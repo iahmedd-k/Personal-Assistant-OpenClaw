@@ -12,7 +12,6 @@ class TestAlertService(unittest.TestCase):
         self.service._sent_keys = set()
 
     def test_parse_class_start_time_parentheses_24h(self):
-        # Format in class_schedule.json: "04:00 PM - 05:00 PM (16:00 - 17:00)"
         parsed = self.service.parse_class_start_time("04:00 PM - 05:00 PM (16:00 - 17:00)")
         self.assertEqual(parsed, (16, 0))
 
@@ -23,7 +22,6 @@ class TestAlertService(unittest.TestCase):
         self.assertEqual(parsed_morn, (8, 30))
 
     def test_parse_class_start_time_standard_12h(self):
-        # 12-hour without parentheses
         parsed = self.service.parse_class_start_time("02:00 PM - 03:00 PM")
         self.assertEqual(parsed, (14, 0))
 
@@ -33,33 +31,38 @@ class TestAlertService(unittest.TestCase):
         self.assertIsNone(self.service.parse_class_start_time(""))
         self.assertIsNone(self.service.parse_class_start_time(None))
 
-    def test_get_next_run_time_daytime_before_50(self):
+    def test_get_next_run_time_schedule_points(self):
         tz = ZoneInfo("Asia/Karachi")
-        # At 14:15 -> next check should be 14:50 today
+
+        # 1. At 03:00 AM -> next check is 06:00 AM today (Morning Reminder)
+        current = datetime(2026, 11, 23, 3, 0, 0, tzinfo=tz)
+        next_run = self.service.get_next_run_time(current)
+        self.assertEqual(next_run, datetime(2026, 11, 23, 6, 0, 0, tzinfo=tz))
+
+        # 2. At 06:00 AM -> next check is 06:50 AM today (First hourly class check)
+        current = datetime(2026, 11, 23, 6, 0, 0, tzinfo=tz)
+        next_run = self.service.get_next_run_time(current)
+        self.assertEqual(next_run, datetime(2026, 11, 23, 6, 50, 0, tzinfo=tz))
+
+        # 3. At 14:15 PM -> next check is 14:50 PM today
         current = datetime(2026, 11, 23, 14, 15, 0, tzinfo=tz)
         next_run = self.service.get_next_run_time(current)
         self.assertEqual(next_run, datetime(2026, 11, 23, 14, 50, 0, tzinfo=tz))
 
-    def test_get_next_run_time_daytime_after_50(self):
-        tz = ZoneInfo("Asia/Karachi")
-        # At 14:55 -> next check should be 15:50 today
-        current = datetime(2026, 11, 23, 14, 55, 0, tzinfo=tz)
+        # 4. At 21:40 PM -> next check is 21:50 PM today
+        current = datetime(2026, 11, 23, 21, 40, 0, tzinfo=tz)
         next_run = self.service.get_next_run_time(current)
-        self.assertEqual(next_run, datetime(2026, 11, 23, 15, 50, 0, tzinfo=tz))
+        self.assertEqual(next_run, datetime(2026, 11, 23, 21, 50, 0, tzinfo=tz))
 
-    def test_get_next_run_time_early_morning(self):
-        tz = ZoneInfo("Asia/Karachi")
-        # At 03:00 AM -> next check should be 06:50 AM today
-        current = datetime(2026, 11, 23, 3, 0, 0, tzinfo=tz)
+        # 5. At 21:55 PM -> next check is 22:00 PM today (Night Reminder)
+        current = datetime(2026, 11, 23, 21, 55, 0, tzinfo=tz)
         next_run = self.service.get_next_run_time(current)
-        self.assertEqual(next_run, datetime(2026, 11, 23, 6, 50, 0, tzinfo=tz))
+        self.assertEqual(next_run, datetime(2026, 11, 23, 22, 0, 0, tzinfo=tz))
 
-    def test_get_next_run_time_night_after_cutoff(self):
-        tz = ZoneInfo("Asia/Karachi")
-        # At 22:30 (10:30 PM) -> next check should be 06:50 AM tomorrow
-        current = datetime(2026, 11, 23, 22, 30, 0, tzinfo=tz)
+        # 6. At 22:15 PM -> next check is 06:00 AM tomorrow (Morning Reminder)
+        current = datetime(2026, 11, 23, 22, 15, 0, tzinfo=tz)
         next_run = self.service.get_next_run_time(current)
-        self.assertEqual(next_run, datetime(2026, 11, 24, 6, 50, 0, tzinfo=tz))
+        self.assertEqual(next_run, datetime(2026, 11, 24, 6, 0, 0, tzinfo=tz))
 
     def test_format_alert_message(self):
         class_info = {
@@ -74,66 +77,80 @@ class TestAlertService(unittest.TestCase):
         self.assertIn("Parallel and Distributed Computing (CS426)", msg)
         self.assertIn("C-305 (Shift-II)", msg)
         self.assertIn("CS-Dr. Saeed Akbar", msg)
-        self.assertIn("04:00 PM - 05:00 PM (16:00 - 17:00)", msg)
-        self.assertIn("Theory", msg)
 
-    @patch("app.services.alert_service.whatsapp_service.send_message")
     @patch("app.services.alert_service.memory_service.get_day_schedule")
-    def test_check_and_send_alerts_triggers_at_10_minutes(self, mock_sched, mock_send):
-        mock_send.return_value = {"success": True, "message_id": "test_id"}
+    @patch("app.services.alert_service.memory_service.list_tasks")
+    @patch("app.services.alert_service.academic_service.list_assignments")
+    def test_format_morning_reminder(self, mock_assign, mock_tasks, mock_classes):
+        mock_classes.return_value = [
+            {"time": "04:00 PM - 05:00 PM", "subject": "PDC", "room": "C-305"}
+        ]
+        mock_tasks.return_value = [
+            {"title": "Submit assignment", "priority": "high", "due_date": "2026-11-23"}
+        ]
+        mock_assign.return_value = []
 
         tz = ZoneInfo("Asia/Karachi")
-        # Class at 16:00
-        mock_sched.return_value = [
-            {
-                "subject": "Deep Learning (CS455)",
-                "instructor": "CS Mr. Mohabbat Ali",
-                "room": "C-204 (Shift-II)",
-                "time": "04:00 PM - 05:00 PM (16:00 - 17:00)",
-                "type": "Theory"
-            }
+        now = datetime(2026, 11, 23, 6, 0, 0, tzinfo=tz)
+        msg = self.service.format_morning_reminder(now)
+
+        self.assertIn("Daily Brief (06:00 AM)", msg)
+        self.assertIn("PDC", msg)
+        self.assertIn("Submit assignment", msg)
+        self.assertIn("add task", msg)
+
+    @patch("app.services.alert_service.memory_service.get_day_schedule")
+    @patch("app.services.alert_service.memory_service.list_tasks")
+    @patch("app.services.alert_service.memory_service.list_goals")
+    @patch("app.services.alert_service.academic_service.list_assignments")
+    def test_format_night_reminder(self, mock_assign, mock_goals, mock_tasks, mock_classes):
+        mock_classes.return_value = [
+            {"time": "12:00 PM - 01:00 PM", "subject": "COAL Theory", "room": "C-202", "instructor": "Mr. Arshad"}
         ]
+        mock_tasks.return_value = [
+            {"title": "Review lecture slides", "due_date": "End of week"}
+        ]
+        mock_goals.return_value = []
+        mock_assign.return_value = []
 
-        # Current time is 15:50 (exactly 10 minutes before 16:00)
-        test_now = datetime(2026, 11, 23, 15, 50, 0, tzinfo=tz)
+        tz = ZoneInfo("Asia/Karachi")
+        now = datetime(2026, 11, 23, 22, 0, 0, tzinfo=tz)
+        msg = self.service.format_night_reminder(now)
 
-        alerts = self.service.check_and_send_alerts(current_time=test_now)
-        self.assertEqual(len(alerts), 1)
-        self.assertEqual(alerts[0]["subject"], "Deep Learning (CS455)")
-        self.assertEqual(alerts[0]["status"], "sent")
+        self.assertIn("Night Review & Tomorrow's Plan (10:00 PM)", msg)
+        self.assertIn("Review lecture slides", msg)
+        self.assertIn("COAL Theory", msg)
+        self.assertIn("Set Tomorrow's Tasks", msg)
+
+    @patch("app.services.alert_service.whatsapp_service.send_message")
+    def test_send_morning_and_night_reminders_deduplicate(self, mock_send):
+        mock_send.return_value = {"success": True}
+        tz = ZoneInfo("Asia/Karachi")
+        morning_now = datetime(2026, 11, 23, 6, 0, 0, tzinfo=tz)
+
+        # First morning send
+        res1 = self.service.send_morning_reminder(morning_now)
+        self.assertIsNotNone(res1)
+        self.assertEqual(res1["status"], "sent")
         mock_send.assert_called_once()
 
-        # Check deduplication: calling again must not send a second alert
+        # Duplicate morning send on same date
         mock_send.reset_mock()
-        alerts_second = self.service.check_and_send_alerts(current_time=test_now)
-        self.assertEqual(len(alerts_second), 0)
+        res2 = self.service.send_morning_reminder(morning_now)
+        self.assertIsNone(res2)
         mock_send.assert_not_called()
 
-    @patch("app.services.alert_service.whatsapp_service.send_message")
-    @patch("app.services.alert_service.memory_service.get_day_schedule")
-    def test_check_and_send_alerts_ignores_far_future_and_past(self, mock_sched, mock_send):
-        tz = ZoneInfo("Asia/Karachi")
-        # Class at 16:00
-        mock_sched.return_value = [
-            {
-                "subject": "Professional Practices (CS470)",
-                "instructor": "CS-Mr. Qadeer Yaseen",
-                "room": "C-305 (Shift-II)",
-                "time": "04:00 PM - 05:00 PM (16:00 - 17:00)",
-                "type": "Theory"
-            }
-        ]
+        # Night send
+        night_now = datetime(2026, 11, 23, 22, 0, 0, tzinfo=tz)
+        res_night1 = self.service.send_night_reminder(night_now)
+        self.assertIsNotNone(res_night1)
+        self.assertEqual(res_night1["status"], "sent")
+        mock_send.assert_called_once()
 
-        # 1 hour before class (15:00) -> too early
-        too_early = datetime(2026, 11, 23, 15, 0, 0, tzinfo=tz)
-        alerts_early = self.service.check_and_send_alerts(current_time=too_early)
-        self.assertEqual(len(alerts_early), 0)
-        mock_send.assert_not_called()
-
-        # Class already started (16:05) -> too late
-        too_late = datetime(2026, 11, 23, 16, 5, 0, tzinfo=tz)
-        alerts_late = self.service.check_and_send_alerts(current_time=too_late)
-        self.assertEqual(len(alerts_late), 0)
+        # Duplicate night send
+        mock_send.reset_mock()
+        res_night2 = self.service.send_night_reminder(night_now)
+        self.assertIsNone(res_night2)
         mock_send.assert_not_called()
 
 

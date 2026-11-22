@@ -8,6 +8,7 @@ from typing import Dict, Any, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from app.config import settings
+from app.services.academic_service import academic_service
 from app.services.memory_service import memory_service
 from app.services.whatsapp_service import whatsapp_service
 
@@ -20,9 +21,9 @@ class AlertService:
         self.history_file: Path = self.data_dir / "sent_class_alerts.json"
         self.timezone_name: str = getattr(settings, "TIMEZONE", "Asia/Karachi")
         self.lead_time_minutes: int = 10
-        self.active_start_hour: int = 6   # 06:00 AM
-        self.active_end_hour: int = 22    # 10:00 PM
-        self.check_minute: int = 50       # Run at XX:50 (10 mins before XX:00)
+        self.active_start_hour: int = 6   # 06:00 AM (Morning Reminder & Start of Day)
+        self.active_end_hour: int = 22    # 10:00 PM (Night Reminder & End of Day)
+        self.check_minute: int = 50       # Hourly class check at XX:50 (10 mins before XX:00)
         self._running: bool = False
         self._task: Optional[asyncio.Task] = None
         self._sent_keys: set = self._load_history()
@@ -97,29 +98,163 @@ class AlertService:
             f"📋 *Type:* {class_type}"
         )
 
+    def get_pending_tasks_summary(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Collects and categorizes active tasks, assignments, and goals."""
+        tasks = memory_service.list_tasks(include_completed=False)
+        assignments = academic_service.list_assignments(status="pending")
+        goals = memory_service.list_goals(include_completed=False)
+
+        return {
+            "tasks": tasks,
+            "assignments": assignments,
+            "goals": goals,
+        }
+
+    def format_morning_reminder(self, current_time: Optional[datetime] = None) -> str:
+        now = current_time or datetime.now(self._get_tz())
+        day_name = now.strftime("%A")
+        today_classes = memory_service.get_day_schedule(day_name)
+        data = self.get_pending_tasks_summary()
+        tasks = data["tasks"]
+        assignments = data["assignments"]
+
+        lines = [
+            f"🌅 *Good Morning Ahmed! Daily Brief (06:00 AM)*\n",
+            f"📅 *Today's Schedule ({day_name}, {now.strftime('%d %b')}):*"
+        ]
+
+        if today_classes:
+            for c in today_classes:
+                lines.append(f"• *{c.get('time', '')}* — {c.get('subject', '')} (Room: {c.get('room', 'TBD')})")
+        else:
+            lines.append("• No university classes scheduled for today.")
+
+        lines.append("\n📌 *Active Tasks for This Week:*")
+        if tasks:
+            for idx, t in enumerate(tasks[:5], start=1):
+                due_info = f" (Due: {t['due_date']})" if t.get("due_date") else ""
+                lines.append(f"{idx}. [{t.get('priority', 'medium').capitalize()}] {t.get('title', '')}{due_info}")
+        else:
+            lines.append("• No pending personal tasks!")
+
+        if assignments:
+            lines.append("\n📚 *Pending Assignments (GCR / Academic):*")
+            for idx, a in enumerate(assignments[:4], start=1):
+                due_info = f" (Due: {a['due_date']})" if a.get("due_date") else ""
+                lines.append(f"{idx}. {a.get('title', '')}{due_info}")
+
+        lines.append("\n💡 *Action Tip:* Reply `add task <name>` to record new tasks today. Have a productive day!")
+        return "\n".join(lines)
+
+    def format_night_reminder(self, current_time: Optional[datetime] = None) -> str:
+        now = current_time or datetime.now(self._get_tz())
+        tomorrow = now + timedelta(days=1)
+        tomorrow_day = tomorrow.strftime("%A")
+        tomorrow_classes = memory_service.get_day_schedule(tomorrow_day)
+
+        data = self.get_pending_tasks_summary()
+        tasks = data["tasks"]
+        assignments = data["assignments"]
+        goals = data["goals"]
+
+        lines = [
+            f"🌙 *Night Review & Tomorrow's Plan (10:00 PM)*\n",
+            f"📋 *Pending Tasks (Week & Month):*"
+        ]
+
+        if tasks:
+            for idx, t in enumerate(tasks, start=1):
+                due = f" [Due: {t['due_date']}]" if t.get("due_date") else ""
+                lines.append(f"{idx}. {t.get('title', '')}{due}")
+        else:
+            lines.append("• All current tasks completed! Great work.")
+
+        if assignments or goals:
+            lines.append("\n🎯 *Month Milestones & Assignments:*")
+            for a in assignments[:3]:
+                lines.append(f"• [Assignment] {a.get('title', '')} (Due: {a.get('due_date', 'Soon')})")
+            for g in goals[:3]:
+                lines.append(f"• [Goal] {g.get('title', '')} (Target: {g.get('target_date', 'Ongoing')})")
+
+        lines.append(f"\n📅 *Tomorrow's University Timetable ({tomorrow_day}):*")
+        if tomorrow_classes:
+            for c in tomorrow_classes:
+                lines.append(f"• *{c.get('time', '')}* — {c.get('subject', '')} | Room: {c.get('room', 'TBD')} | {c.get('instructor', '')}")
+        else:
+            lines.append("• No classes scheduled for tomorrow.")
+
+        lines.append("\n✍️ *Set Tomorrow's Tasks:*")
+        lines.append("Reply directly with `add task <task name>` to schedule tasks for tomorrow!")
+        return "\n".join(lines)
+
+    def send_morning_reminder(self, current_time: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+        now = current_time or datetime.now(self._get_tz())
+        date_str = now.strftime("%Y-%m-%d")
+        key = f"{date_str}_morning_reminder"
+        if key in self._sent_keys:
+            return None
+
+        recipient = getattr(settings, "WHATSAPP_PHONE_NUMBER", None) or "923199463096"
+        msg = self.format_morning_reminder(now)
+        try:
+            res = whatsapp_service.send_message(recipient=recipient, message=msg)
+            self._sent_keys.add(key)
+            self._save_history()
+            logger.info("Morning daily brief delivered successfully.")
+            return {"status": "sent", "key": key, "response": res}
+        except Exception as exc:
+            logger.error(f"Failed to send morning reminder: {exc}")
+            return {"status": "failed", "key": key, "error": str(exc)}
+
+    def send_night_reminder(self, current_time: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+        now = current_time or datetime.now(self._get_tz())
+        date_str = now.strftime("%Y-%m-%d")
+        key = f"{date_str}_night_reminder"
+        if key in self._sent_keys:
+            return None
+
+        recipient = getattr(settings, "WHATSAPP_PHONE_NUMBER", None) or "923199463096"
+        msg = self.format_night_reminder(now)
+        try:
+            res = whatsapp_service.send_message(recipient=recipient, message=msg)
+            self._sent_keys.add(key)
+            self._save_history()
+            logger.info("Night task review delivered successfully.")
+            return {"status": "sent", "key": key, "response": res}
+        except Exception as exc:
+            logger.error(f"Failed to send night reminder: {exc}")
+            return {"status": "failed", "key": key, "error": str(exc)}
+
     def get_next_run_time(self, current_time: Optional[datetime] = None) -> datetime:
         """
-        Computes the next XX:50 check time between 06:00 AM and 10:00 PM.
-        If it's past 09:50 PM, schedules for tomorrow at 06:50 AM.
+        Computes the exact next scheduled event:
+        - 06:00 (Morning Reminder)
+        - 06:50, 07:50, ..., 21:50 (Hourly Class Checks)
+        - 22:00 (Night Reminder)
         """
         now = current_time or datetime.now(self._get_tz())
 
-        # If before 06:50 AM today
-        if now.hour < self.active_start_hour or (now.hour == self.active_start_hour and now.minute < self.check_minute):
-            return now.replace(hour=self.active_start_hour, minute=self.check_minute, second=0, microsecond=0)
+        candidates = []
+        for day_offset in (0, 1):
+            base_date = now.date() + timedelta(days=day_offset)
 
-        # If at or after 09:50 PM (21:50) today, sleep until 06:50 AM tomorrow
-        last_check_hour = self.active_end_hour - 1  # 21:50
-        if now.hour > last_check_hour or (now.hour == last_check_hour and now.minute >= self.check_minute):
-            tomorrow = now + timedelta(days=1)
-            return tomorrow.replace(hour=self.active_start_hour, minute=self.check_minute, second=0, microsecond=0)
+            # 06:00 Morning Reminder
+            candidates.append(datetime(base_date.year, base_date.month, base_date.day, 6, 0, 0, tzinfo=self._get_tz()))
 
-        # Daytime (between 06:50 AM and 21:50 PM)
-        if now.minute < self.check_minute:
-            return now.replace(minute=self.check_minute, second=0, microsecond=0)
-        else:
-            next_hour = now + timedelta(hours=1)
-            return next_hour.replace(minute=self.check_minute, second=0, microsecond=0)
+            # Hourly XX:50 checks from 06:50 through 21:50
+            for h in range(6, 22):
+                candidates.append(datetime(base_date.year, base_date.month, base_date.day, h, 50, 0, tzinfo=self._get_tz()))
+
+            # 22:00 Night Reminder
+            candidates.append(datetime(base_date.year, base_date.month, base_date.day, 22, 0, 0, tzinfo=self._get_tz()))
+
+        candidates.sort()
+        for cand in candidates:
+            if cand > now:
+                return cand
+
+        # Fallback
+        return (now + timedelta(hours=1)).replace(minute=50, second=0, microsecond=0)
 
     def check_and_send_alerts(self, current_time: Optional[datetime] = None) -> List[Dict[str, Any]]:
         """
@@ -179,16 +314,17 @@ class AlertService:
 
     async def start_alert_loop(self):
         """
-        Runs precision scheduled checks at XX:50 between 06:00 AM and 10:00 PM.
-        Zero tight loops or 30-second spinning.
+        Runs precision scheduled checks at:
+        - 06:00 AM (Morning Daily Brief)
+        - XX:50 (10-minute prior class alert)
+        - 10:00 PM (Night Task Review & Tomorrow Plan)
         """
         self._running = True
         logger.info(
-            f"Class alert scheduler active (Hours: {self.active_start_hour}:00 to {self.active_end_hour}:00, "
-            f"Run at minute :{self.check_minute}, TZ: {self.timezone_name})."
+            f"Class and daily reminder scheduler active (Morning: 06:00 AM, Classes: XX:50, Night: 10:00 PM, TZ: {self.timezone_name})."
         )
 
-        # Initial catch-up check on boot
+        # Boot catch-up check
         try:
             self.check_and_send_alerts()
         except Exception as exc:
@@ -200,7 +336,7 @@ class AlertService:
             sleep_seconds = max(2.0, (next_run - now).total_seconds())
 
             logger.info(
-                f"Class alert scheduled next for {next_run.strftime('%Y-%m-%d %I:%M %p')} "
+                f"Scheduler next event: {next_run.strftime('%Y-%m-%d %I:%M %p')} "
                 f"(sleeping for {int(sleep_seconds // 60)}m {int(sleep_seconds % 60)}s)"
             )
 
@@ -212,11 +348,23 @@ class AlertService:
             if not self._running:
                 break
 
-            # Woke up at target time: execute alert check
+            # Woke up at target time: determine which event to fire
+            wake_now = datetime.now(self._get_tz())
             try:
-                self.check_and_send_alerts()
+                # 06:00 AM window
+                if wake_now.hour == 6 and wake_now.minute <= 10:
+                    self.send_morning_reminder(wake_now)
+
+                # 10:00 PM window
+                elif wake_now.hour == 22 and wake_now.minute <= 10:
+                    self.send_night_reminder(wake_now)
+
+                # Hourly XX:50 class alert
+                if wake_now.minute >= 48 and wake_now.minute <= 52:
+                    self.check_and_send_alerts(wake_now)
+
             except Exception as exc:
-                logger.error(f"Error in class alert run: {exc}", exc_info=True)
+                logger.error(f"Error in scheduler event execution: {exc}", exc_info=True)
 
     def stop_alert_loop(self):
         self._running = False
