@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { shouldProcessMessageUpsert } from './whatsapp_message_filter.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -68,6 +69,7 @@ const allowedOwnerIds = new Set(
 let activeSocket = null;
 let connectionReady = false;
 let connectedAccountIds = new Set();
+const bridgeStartedAt = Math.floor(Date.now() / 1000);
 
 function normalizeWhatsAppId(jid) {
   return String(jid || '')
@@ -262,20 +264,27 @@ async function startWhatsAppBridge() {
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
-
     for (const msg of messages) {
+      const remoteJid = msg.key?.remoteJid || '';
+      const remoteCleanNumber = normalizeWhatsAppId(remoteJid);
+      const isConnectedAccount = connectedAccountIds.has(remoteCleanNumber);
+      if (!shouldProcessMessageUpsert({
+        type,
+        message: msg,
+        isConnectedAccount,
+        bridgeStartedAt,
+      })) {
+        continue;
+      }
+
       if (!msg.message) continue;
       const msgId = msg.key.id;
       if (!msgId || sentMessageIds.has(msgId) || processedMessageIds.has(msgId)) continue;
 
-      const remoteJid = msg.key.remoteJid || '';
       if (!remoteJid || remoteJid === 'status@broadcast' || remoteJid.endsWith('@g.us')) {
         continue; // Ignore status broadcasts and WhatsApp groups
       }
 
-      const remoteCleanNumber = normalizeWhatsAppId(remoteJid);
-      const isConnectedAccount = connectedAccountIds.has(remoteCleanNumber);
       const isFromOwner = allowedOwnerIds.has(remoteCleanNumber) || isConnectedAccount;
 
       // Only respond to configured owner IDs, never strangers or other contacts.
