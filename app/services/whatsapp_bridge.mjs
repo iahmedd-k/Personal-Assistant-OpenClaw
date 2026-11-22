@@ -55,7 +55,7 @@ if (fs.existsSync(pinoPath)) {
 // Working paths
 const projectDir = process.env.ASSISTANT_PROJECT_DIR || process.cwd();
 const dataDir = process.env.DATA_DIR || path.join(projectDir, 'data');
-const authDir = path.join(dataDir, 'whatsapp_auth');
+const authDir = process.env.WHATSAPP_AUTH_DIR || path.join(dataDir, 'whatsapp_auth');
 const stateFile = path.join(dataDir, 'whatsapp_state.json');
 const pidFile = path.join(dataDir, 'whatsapp_bridge.pid');
 const qrScript = process.env.QR_PROCESSOR_PATH || path.join(projectDir, 'app', 'services', 'qr_processor.py');

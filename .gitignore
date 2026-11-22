@@ -5,6 +5,7 @@ __pycache__/
 .env
 data/*.json
 data/whatsapp_auth/
+data/whatsapp_auth_relink/
 data/whatsapp_bridge.pid
 data/whatsapp_state.json
 data/whatsapp_processed_messages.json

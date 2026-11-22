@@ -13,6 +13,7 @@ services:
       TIMEZONE: Asia/Karachi
       TZ: Asia/Karachi
       DATA_DIR: /app/data
+      WHATSAPP_AUTH_DIR: /app/data/whatsapp_auth_relink
       OPENCLAW_CONFIG_PATH: /tmp/openclaw.json
       WHATSAPP_BRIDGE_AUTOSTART: "true"
     ports:

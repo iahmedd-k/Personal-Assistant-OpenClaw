@@ -18,6 +18,7 @@ Never commit or publish:
 - `.env`
 - `data/*.json`
 - `data/whatsapp_auth/`
+- `data/whatsapp_auth_relink/`
 - `gmail_cookies.json`
 - WhatsApp state/auth files
 - private keys or PEM files
@@ -25,6 +26,7 @@ Never commit or publish:
 - AI provider keys or Google webhook URLs
 
 Runtime configuration must remain on the Oracle host or in the local ignored files.
+The relink auth directory is configured separately so pairing recovery never overwrites the existing WhatsApp auth files.
 
 ## Local validation
 
