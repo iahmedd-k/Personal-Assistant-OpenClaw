@@ -69,6 +69,15 @@ const allowedOwnerIds = new Set(
 let activeSocket = null;
 let connectionReady = false;
 let connectedAccountIds = new Set();
+let latestOwnerJid = (() => {
+  try {
+    if (fs.existsSync(stateFile)) {
+      const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      return data.latest_owner_jid || null;
+    }
+  } catch (e) {}
+  return null;
+})();
 const bridgeStartedAt = Math.floor(Date.now() / 1000);
 
 function normalizeWhatsAppId(jid) {
@@ -193,8 +202,15 @@ async function startWhatsAppBridge() {
         return;
       }
 
+      let targetJid;
+      if (allowedOwnerIds.has(recipient)) {
+        targetJid = latestOwnerJid || (recipient.length > 13 ? `${recipient}@lid` : `${recipient}@s.whatsapp.net`);
+      } else {
+        targetJid = `${recipient}@s.whatsapp.net`;
+      }
+
       try {
-        const sent = await activeSocket.sendMessage(`${recipient}@s.whatsapp.net`, { text });
+        const sent = await activeSocket.sendMessage(targetJid, { text });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ success: true, message_id: sent?.key?.id || null }));
       } catch (error) {
@@ -310,6 +326,10 @@ async function startWhatsAppBridge() {
           `[WhatsApp] Ignored message from a non-owner sender (remoteJid=${remoteJid}, candidates=${candidateSenders.join(',')}).`,
         );
         continue;
+      }
+      if (remoteJid && remoteJid !== latestOwnerJid && !remoteJid.endsWith('@g.us') && remoteJid !== 'status@broadcast') {
+        latestOwnerJid = remoteJid;
+        updateState({ latest_owner_jid: remoteJid });
       }
       processedMessageIds.add(msgId);
       if (processedMessageIds.size > 1000) {

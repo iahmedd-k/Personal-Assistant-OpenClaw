@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 import os
 from fastapi import FastAPI
@@ -15,7 +16,14 @@ async def lifespan(_app: FastAPI):
         status = whatsapp_service.start_baileys_bridge()
         if status.get("error"):
             raise RuntimeError(f"Unable to start WhatsApp bridge: {status['error']}")
-    yield
+
+    from app.services.alert_service import alert_service
+    alert_task = asyncio.create_task(alert_service.start_alert_loop())
+    try:
+        yield
+    finally:
+        alert_service.stop_alert_loop()
+        alert_task.cancel()
 
 
 # Create FastAPI Headless Backend App

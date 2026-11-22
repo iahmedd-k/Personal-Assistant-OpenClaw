@@ -50,3 +50,27 @@ class GcrSyncPayload(BaseModel):
 async def sync_gcr(payload: GcrSyncPayload):
     result = academic_service.sync_ical_calendar(payload.ical_url)
     return result
+
+@router.get("/alerts/status")
+async def get_alert_status():
+    from app.services.alert_service import alert_service
+    from datetime import datetime
+    now = datetime.now(alert_service._get_tz())
+    day_name = now.strftime("%A")
+    from app.services.memory_service import memory_service
+    today_classes = memory_service.get_day_schedule(day_name)
+    return {
+        "running": alert_service._running,
+        "lead_time_minutes": alert_service.lead_time_minutes,
+        "current_time": now.isoformat(),
+        "day": day_name,
+        "today_classes_count": len(today_classes),
+        "today_classes": today_classes,
+        "sent_alerts_today": [k for k in alert_service._sent_keys if k.startswith(now.strftime("%Y-%m-%d"))]
+    }
+
+@router.post("/alerts/check")
+async def trigger_alert_check():
+    from app.services.alert_service import alert_service
+    alerts = alert_service.check_and_send_alerts()
+    return {"success": True, "checked_at": datetime.now().isoformat(), "alerts_triggered": alerts}
