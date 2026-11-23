@@ -178,7 +178,7 @@ Invoke-RestMethod -Method Post http://localhost:8080/api/whatsapp/pair
 The backend passes its loaded environment to the bridge. The bridge refuses to start without an owner allowlist and ignores senders outside it. Check `/api/whatsapp/status` for pairing status; credentials remain in `data/whatsapp_auth/`.
 
 ### C. Isolated Oracle Docker Deployment
-`compose.yml` runs the assistant separately from other services, limits it to 0.5 CPU and 512 MB RAM, persists `data/`, and binds its API to host loopback only on port 8001. Pairing is available through an SSH tunnel; open `/api/whatsapp/qr.png` in a browser to scan the current QR code. The bridge starts automatically with the container.
+`compose.yml` runs the assistant separately from other services, limits it to 0.5 CPU and 512 MB RAM, persists `data/`, and binds its API to host loopback only on port 8001. Pairing is available through an SSH tunnel; open `/api/whatsapp/qr.png` in a browser to scan the current QR code. The bridge starts automatically and is restarted if its process exits. `/api/whatsapp/status` checks the bridge's live health rather than trusting saved status; failed morning and night briefs retry twice within ten minutes.
 
 ---
 

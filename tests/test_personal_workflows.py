@@ -1,10 +1,11 @@
 import asyncio
 import json
+import requests
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.services.academic_service import AcademicService
 from app.services.date_utils import parse_natural_date
@@ -1280,6 +1281,53 @@ class PersonalWorkflowTests(unittest.TestCase):
         self.assertEqual(result["message_id"], "msg-1")
         self.assertEqual(post.call_args.args[0], "http://127.0.0.1:8081/send")
         self.assertEqual(post.call_args.kwargs["json"]["recipient"], "92319946306")
+
+    def test_whatsapp_status_does_not_trust_stale_connected_state(self):
+        from app.services.whatsapp_service import WhatsAppService
+
+        service = WhatsAppService.__new__(WhatsAppService)
+        service.status = "connected"
+        service.phone_number = "15555550124"
+        service.connected_number = "+15555550123"
+        service.qr_code_raw = None
+        service.qr_code_image_base64 = None
+        service.last_qr_time = None
+        service.messages = []
+        (self.data_dir / "whatsapp_state.json").write_text(
+            json.dumps({
+                "status": "connected",
+                "connected_number": "+15555550123",
+                "last_qr_time": None,
+            }),
+            encoding="utf-8",
+        )
+        with (
+            patch("app.services.whatsapp_service.settings.DATA_DIR", self.data_dir),
+            patch(
+                "app.services.whatsapp_service.requests.get",
+                side_effect=requests.ConnectionError("bridge is unavailable"),
+            ),
+        ):
+            status = service.get_status()
+
+        self.assertEqual(status["status"], "disconnected")
+        self.assertIsNone(status["connected_number"])
+
+    def test_whatsapp_bridge_monitor_restarts_exited_process(self):
+        from app.services.whatsapp_service import WhatsAppService
+
+        service = WhatsAppService.__new__(WhatsAppService)
+        process = MagicMock()
+        process.poll.return_value = 1
+        service._bridge_proc = process
+        service.start_baileys_bridge = MagicMock(return_value={"status": "connecting"})
+        sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+
+        with patch("app.services.whatsapp_service.asyncio.sleep", sleep):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(service.monitor_baileys_bridge(interval_seconds=1))
+
+        service.start_baileys_bridge.assert_called_once_with()
 
     def test_pairing_qr_route_returns_an_uncached_png(self):
         from app.routers.whatsapp import get_pairing_qr

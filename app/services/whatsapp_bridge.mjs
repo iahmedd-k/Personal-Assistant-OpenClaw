@@ -68,6 +68,7 @@ const allowedOwnerIds = new Set(
 );
 let activeSocket = null;
 let connectionReady = false;
+let connectionStatus = 'connecting';
 let connectedAccountIds = new Set();
 let latestOwnerJid = (() => {
   try {
@@ -132,6 +133,7 @@ function updateState(newState) {
 }
 
 async function startWhatsAppBridge() {
+  connectionStatus = 'connecting';
   console.log('\n===================================================');
   console.log('  OpenClaw WhatsApp Baileys Gateway Bridge');
   console.log('===================================================');
@@ -159,6 +161,19 @@ async function startWhatsAppBridge() {
 
   if (!globalThis.whatsappControlServer) {
     globalThis.whatsappControlServer = http.createServer(async (req, res) => {
+      if (req.method === 'GET' && req.url === '/health') {
+        const rawConnectedNumber = (activeSocket?.user?.id || '').split(':')[0].split('@')[0];
+        const connectedNumber = connectionReady && rawConnectedNumber
+          ? `+${rawConnectedNumber}`
+          : null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          status: connectionStatus,
+          connected_number: connectedNumber,
+        }));
+        return;
+      }
+
       if (req.method !== 'POST' || req.url !== '/send') {
         res.writeHead(404);
         res.end();
@@ -231,6 +246,7 @@ async function startWhatsAppBridge() {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
+      connectionStatus = 'waiting_qr_scan';
       try {
         execFileSync(pythonExecutable, [qrScript, qr], { stdio: 'inherit' });
       } catch (err) {
@@ -241,6 +257,7 @@ async function startWhatsAppBridge() {
 
     if (connection === 'close') {
       connectionReady = false;
+      connectionStatus = 'disconnected';
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       console.log(`\n[WhatsApp Status] Connection closed (code: ${statusCode}). Reconnecting: ${shouldReconnect}`);
@@ -254,6 +271,7 @@ async function startWhatsAppBridge() {
       }
     } else if (connection === 'open') {
       connectionReady = true;
+      connectionStatus = 'connected';
       const rawUser = sock.user?.id || '';
       const cleanPhone = rawUser.split(':')[0].split('@')[0];
       const displayName = sock.user?.name || `+${cleanPhone}`;

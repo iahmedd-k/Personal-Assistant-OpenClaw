@@ -10,18 +10,20 @@ from app.routers import chat, whatsapp, openclaw, tools, email, academic, expens
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if os.getenv("WHATSAPP_BRIDGE_AUTOSTART", "").casefold() == "true":
-        from app.services.whatsapp_service import whatsapp_service
+    from app.services.whatsapp_service import whatsapp_service
 
+    if os.getenv("WHATSAPP_BRIDGE_AUTOSTART", "").casefold() == "true":
         status = whatsapp_service.start_baileys_bridge()
         if status.get("error"):
             raise RuntimeError(f"Unable to start WhatsApp bridge: {status['error']}")
 
+    bridge_monitor_task = asyncio.create_task(whatsapp_service.monitor_baileys_bridge())
     from app.services.alert_service import alert_service
     alert_task = asyncio.create_task(alert_service.start_alert_loop())
     try:
         yield
     finally:
+        bridge_monitor_task.cancel()
         alert_service.stop_alert_loop()
         alert_task.cancel()
 

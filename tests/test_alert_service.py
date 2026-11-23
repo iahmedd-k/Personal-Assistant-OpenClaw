@@ -39,10 +39,10 @@ class TestAlertService(unittest.TestCase):
         next_run = self.service.get_next_run_time(current)
         self.assertEqual(next_run, datetime(2026, 11, 23, 6, 0, 0, tzinfo=tz))
 
-        # 2. At 06:00 AM -> next check is 06:50 AM today (First hourly class check)
+        # 2. At 06:00 AM -> retry the daily brief at 06:05 if the first send fails
         current = datetime(2026, 11, 23, 6, 0, 0, tzinfo=tz)
         next_run = self.service.get_next_run_time(current)
-        self.assertEqual(next_run, datetime(2026, 11, 23, 6, 50, 0, tzinfo=tz))
+        self.assertEqual(next_run, datetime(2026, 11, 23, 6, 5, 0, tzinfo=tz))
 
         # 3. At 14:15 PM -> next check is 14:50 PM today
         current = datetime(2026, 11, 23, 14, 15, 0, tzinfo=tz)
@@ -63,6 +63,44 @@ class TestAlertService(unittest.TestCase):
         current = datetime(2026, 11, 23, 22, 15, 0, tzinfo=tz)
         next_run = self.service.get_next_run_time(current)
         self.assertEqual(next_run, datetime(2026, 11, 24, 6, 0, 0, tzinfo=tz))
+
+    def test_daily_reminders_retry_twice_when_not_recorded_as_sent(self):
+        tz = ZoneInfo("Asia/Karachi")
+        morning = datetime(2026, 11, 23, 6, 5, 0, tzinfo=tz)
+        self.assertEqual(
+            self.service.get_next_run_time(morning),
+            datetime(2026, 11, 23, 6, 10, 0, tzinfo=tz),
+        )
+
+        self.service._sent_keys.add("2026-11-23_morning_reminder")
+        self.assertEqual(
+            self.service.get_next_run_time(datetime(2026, 11, 23, 6, 5, tzinfo=tz)),
+            datetime(2026, 11, 23, 6, 50, tzinfo=tz),
+        )
+
+        night = datetime(2026, 11, 23, 22, 5, 0, tzinfo=tz)
+        self.assertEqual(
+            self.service.get_next_run_time(night),
+            datetime(2026, 11, 23, 22, 10, 0, tzinfo=tz),
+        )
+
+    @patch(
+        "app.services.alert_service.whatsapp_service.send_message",
+        side_effect=RuntimeError("bridge down"),
+    )
+    def test_failed_morning_brief_stays_retryable(self, mock_send):
+        tz = ZoneInfo("Asia/Karachi")
+        now = datetime(2026, 11, 23, 6, 0, 0, tzinfo=tz)
+        with patch.object(self.service, "format_morning_reminder", return_value="brief"):
+            result = self.service.send_morning_reminder(now)
+
+        self.assertEqual(result["status"], "failed")
+        self.assertNotIn("2026-11-23_morning_reminder", self.service._sent_keys)
+        self.assertEqual(
+            self.service.get_next_run_time(now),
+            datetime(2026, 11, 23, 6, 5, 0, tzinfo=tz),
+        )
+        mock_send.assert_called_once()
 
     def test_format_alert_message(self):
         class_info = {

@@ -261,15 +261,24 @@ class AlertService:
             day_name = (now + timedelta(days=day_offset)).strftime("%A")
             date_str = base_date.strftime("%Y-%m-%d")
 
-            # 06:00 Morning Reminder
-            candidates.append(datetime(base_date.year, base_date.month, base_date.day, 6, 0, 0, tzinfo=self._get_tz()))
+            # Retry a failed daily brief twice within its 10-minute delivery window.
+            morning_key = f"{date_str}_morning_reminder"
+            if morning_key not in self._sent_keys:
+                candidates.extend(
+                    datetime(base_date.year, base_date.month, base_date.day, 6, minute, 0, tzinfo=self._get_tz())
+                    for minute in (0, 5, 10)
+                )
 
             # Hourly XX:50 checks from 06:50 through 21:50
             for h in range(6, 22):
                 candidates.append(datetime(base_date.year, base_date.month, base_date.day, h, 50, 0, tzinfo=self._get_tz()))
 
-            # 22:00 Night Reminder
-            candidates.append(datetime(base_date.year, base_date.month, base_date.day, 22, 0, 0, tzinfo=self._get_tz()))
+            night_key = f"{date_str}_night_reminder"
+            if night_key not in self._sent_keys:
+                candidates.extend(
+                    datetime(base_date.year, base_date.month, base_date.day, 22, minute, 0, tzinfo=self._get_tz())
+                    for minute in (0, 5, 10)
+                )
 
             # Habit reminder times for that day
             try:

@@ -3,6 +3,7 @@ import io
 import os
 import json
 import base64
+import logging
 import re
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ from typing import Dict, Any, List, Optional
 from app.config import settings
 from app.services.groq_service import groq_service
 
+logger = logging.getLogger(__name__)
 
 _EMOJI_PATTERN = re.compile(
     r"[\U00010000-\U0010ffff\u2600-\u27bf\u2300-\u23ff\u2b50\u2b05-\u2b07\u2b1b\u2b1c\u2934\u2935\u3297\u3299\u303d\u3030\u24c2\u200d\ufe0e\ufe0f\u20e3]+"
@@ -173,40 +175,63 @@ class WhatsAppService:
 
     def get_status(self) -> Dict[str, Any]:
         state_file = settings.DATA_DIR / "whatsapp_state.json"
+        state_data: Dict[str, Any] = {}
         if state_file.exists():
             try:
                 state_data = json.loads(state_file.read_text(encoding="utf-8"))
-                bridge_status = state_data.get("status", self.status)
-                connected_num = state_data.get("connected_number")
-                qr_img = state_data.get("qr_image") or self.qr_code_image_base64
-                raw_qr = state_data.get("qr_raw")
-
-                if raw_qr and not qr_img:
-                    qr_img = self.generate_qr_image(raw_qr)
-
-                is_connected = (bridge_status == "connected")
-                return {
-                    "status": bridge_status,
-                    "connected_number": connected_num or self.connected_number,
-                    "has_qr": bool(qr_img) and not is_connected,
-                    "qr_image": qr_img if not is_connected else None,
-                    "last_qr_time": state_data.get("last_qr_time") or self.last_qr_time,
-                    "configured_phone": self.phone_number,
-                    "total_messages": len(self.messages)
-                }
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError("WhatsApp bridge state is unreadable.") from exc
+            if not isinstance(state_data, dict):
+                raise ValueError("WhatsApp bridge state must be a JSON object.")
 
-        is_conn = (self.status == "connected")
+        live_status = self._get_live_bridge_status()
+        bridge_status = live_status.get("status", "disconnected") if live_status else "disconnected"
+        connected_num = (
+            live_status.get("connected_number")
+            if bridge_status == "connected"
+            else None
+        )
+        qr_img = None
+        if bridge_status == "waiting_qr_scan":
+            qr_img = state_data.get("qr_image") or self.qr_code_image_base64
+            raw_qr = state_data.get("qr_raw")
+            if raw_qr and not qr_img:
+                qr_img = self.generate_qr_image(raw_qr)
+
         return {
-            "status": self.status,
-            "connected_number": self.connected_number,
-            "has_qr": bool(self.qr_code_image_base64) and not is_conn,
-            "qr_image": self.qr_code_image_base64 if not is_conn else None,
-            "last_qr_time": self.last_qr_time,
+            "status": bridge_status,
+            "connected_number": connected_num,
+            "has_qr": bool(qr_img),
+            "qr_image": qr_img,
+            "last_qr_time": state_data.get("last_qr_time") or self.last_qr_time,
             "configured_phone": self.phone_number,
             "total_messages": len(self.messages)
         }
+
+    @staticmethod
+    def _get_live_bridge_status() -> Optional[Dict[str, Any]]:
+        try:
+            response = requests.get("http://127.0.0.1:8081/health", timeout=1)
+        except requests.RequestException:
+            return None
+        if response.status_code != 200:
+            return None
+
+        try:
+            status = response.json()
+        except ValueError as exc:
+            raise ValueError("WhatsApp bridge health response is invalid.") from exc
+        if (
+            not isinstance(status, dict)
+            or status.get("status") not in {
+                "connected",
+                "connecting",
+                "disconnected",
+                "waiting_qr_scan",
+            }
+        ):
+            raise ValueError("WhatsApp bridge health response is invalid.")
+        return status
 
     def start_baileys_bridge(self) -> Dict[str, Any]:
         """Ensures the background Baileys gateway bridge is running."""
@@ -253,6 +278,24 @@ class WhatsAppService:
             return {"error": str(e)}
 
         return self.get_status()
+
+    async def monitor_baileys_bridge(self, interval_seconds: float = 5) -> None:
+        while True:
+            await asyncio.sleep(interval_seconds)
+            process = self._bridge_proc
+            if process is None:
+                continue
+            return_code = process.poll()
+            if return_code is None:
+                continue
+
+            logger.error(
+                "WhatsApp bridge process exited unexpectedly (exit code %s); restarting.",
+                return_code,
+            )
+            status = self.start_baileys_bridge()
+            if status.get("error"):
+                logger.error("WhatsApp bridge restart failed: %s", status["error"])
 
     def send_message(self, recipient: str, message: str) -> Dict[str, Any]:
         clean_recipient = re.sub(r"\D", "", recipient)

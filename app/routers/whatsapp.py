@@ -48,7 +48,7 @@ async def start_pairing(payload: Optional[PairRequest] = None):
         raise HTTPException(status_code=503, detail=status["error"])
     return {
         "success": True,
-        "message": "WhatsApp Baileys Gateway initialized. Real cryptographic QR code is active.",
+        "message": "WhatsApp bridge start requested; check status for its connection state.",
         "data": status
     }
 
