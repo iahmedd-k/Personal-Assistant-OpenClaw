@@ -73,7 +73,7 @@ flowchart TD
   - Active financial summary (Current Account Balance, Total Cash Added, Total Spent, and recurring bills).
   - Active tasks and long-term goals.
 - Chat transcripts are no longer retained or sent to the AI as context. Any existing `data/chat_history.json` is left untouched and is not read.
-- Substantive standalone personal statements classified as notes are saved verbatim with a timestamp; greetings, acknowledgments, questions, and requests are not auto-saved.
+- Substantive standalone personal statements classified as notes are saved verbatim with a timestamp; greetings, acknowledgments, questions, and requests are not auto-saved. Listing or reading saved notes is handled locally; saved-note context is supplied to the AI only for questions about notes or previously shared information.
 - Email context uses the local cache; live mailbox access is performed only for explicit email actions, not on every chat turn.
 
 ---
@@ -138,6 +138,7 @@ assistant/
 │       ├── expense.py         # /api/expense/* ledger & config
 │       ├── email.py           # /api/email/* inbox & cookies
 │       ├── academic.py        # /api/academic/* assignments
+│       ├── notify.py          # /api/notify external alert forwarding
 │       ├── tools.py           # /api/tools/* notes & tasks
 │       └── openclaw.py        # /api/openclaw/* gateway status
 ├── data/                      # Active storage ledgers & credentials
@@ -195,10 +196,13 @@ The backend passes its loaded environment to the bridge. The bridge refuses to s
 
 ## 7. 🌐 REST API Endpoints Reference
 
+For a complete explanation of all assistant subsystems, environment variables, and full API schemas/examples, see [docs/ASSISTANT_AND_API_GUIDE.md](./docs/ASSISTANT_AND_API_GUIDE.md).
+
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/` | Returns headless system status and active endpoints. |
 | `GET` | `/health` | Health check and Groq API readiness. |
+| `POST` | `/api/notify` | Formats an incoming alert for WhatsApp and sends it to the owner. |
 | `POST` | `/api/whatsapp/pair` | Starts the Baileys bridge and pairing flow. |
 | `GET` | `/api/whatsapp/qr.png` | Private, uncached QR image for device pairing. |
 | `POST` | `/api/whatsapp/webhook` | Ingests incoming WhatsApp message and returns AI reply. |

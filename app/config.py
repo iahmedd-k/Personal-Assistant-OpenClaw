@@ -37,6 +37,7 @@ class Settings:
     WHATSAPP_PHONE_NUMBER: str = os.getenv("WHATSAPP_PHONE_NUMBER", "")
     WHATSAPP_WEBHOOK_VERIFY_TOKEN: str = os.getenv("WHATSAPP_WEBHOOK_VERIFY_TOKEN", "openclaw_secret_verify_token_2026")
     WHATSAPP_OWNER_ID: str = os.getenv("WHATSAPP_OWNER_ID", "")
+    NOTIFY_SECRET: str = os.getenv("NOTIFY_SECRET", "")
 
     # OpenClaw Settings
     OPENCLAW_CONFIG_PATH: str = os.getenv("OPENCLAW_CONFIG_PATH", "openclaw.json")
