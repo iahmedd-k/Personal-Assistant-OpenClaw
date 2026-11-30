@@ -43,14 +43,6 @@ async def delete_assignment(assignment_id: int):
         raise HTTPException(status_code=404, detail="Assignment not found")
     return {"success": True, "message": f"Assignment #{assignment_id} deleted"}
 
-class GcrSyncPayload(BaseModel):
-    ical_url: str
-
-@router.post("/sync-gcr")
-async def sync_gcr(payload: GcrSyncPayload):
-    result = academic_service.sync_ical_calendar(payload.ical_url)
-    return result
-
 @router.get("/alerts/status")
 async def get_alert_status():
     from app.services.alert_service import alert_service

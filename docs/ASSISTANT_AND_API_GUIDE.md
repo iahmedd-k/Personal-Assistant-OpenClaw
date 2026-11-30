@@ -179,7 +179,6 @@ Forwards alerts or messages from other local services/scripts directly to the ow
 | `POST` | `/api/academic/assignments` | Creates a new assignment. |
 | `PUT` | `/api/academic/assignments/{assignment_id}/toggle` | Toggles completion status of an assignment. |
 | `DELETE` | `/api/academic/assignments/{assignment_id}` | Deletes an assignment. |
-| `POST` | `/api/academic/sync-gcr` | Syncs classroom/assignment data. |
 | `GET` | `/api/academic/alerts/status` | Returns alert loop status. |
 | `POST` | `/api/academic/alerts/check` | Triggers an immediate alert check. |
 | `GET` | `/api/academic/reminders/preview` | Previews morning/night briefing content. |

@@ -149,7 +149,7 @@ class AlertService:
             lines.append("• No pending personal tasks.")
 
         if assignments:
-            lines.append("\n*Pending Assignments (GCR / Academic):*")
+            lines.append("\n*Pending Assignments (Academic):*")
             for idx, a in enumerate(assignments[:4], start=1):
                 due_info = f" (Due: {a['due_date']})" if a.get("due_date") else ""
                 lines.append(f"{idx}. {a.get('title', '')}{due_info}")

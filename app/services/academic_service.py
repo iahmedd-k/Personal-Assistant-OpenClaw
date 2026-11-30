@@ -87,58 +87,6 @@ class AcademicService:
             return True
         return False
 
-    def sync_ical_calendar(self, ical_url: str) -> Dict[str, Any]:
-        """Fetches and parses Google Classroom or University iCal feed (.ics)."""
-        import urllib.request
-        try:
-            req = urllib.request.Request(ical_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=10) as res:
-                content = res.read().decode("utf-8", errors="ignore")
-            
-            events = []
-            current_event = {}
-            in_event = False
-            for line in content.splitlines():
-                line = line.strip()
-                if line == "BEGIN:VEVENT":
-                    in_event = True
-                    current_event = {}
-                elif line == "END:VEVENT":
-                    in_event = False
-                    if "SUMMARY" in current_event:
-                        events.append(current_event)
-                elif in_event and ":" in line:
-                    key, val = line.split(":", 1)
-                    key = key.split(";")[0]
-                    current_event[key] = val
-
-            added_count = 0
-            items = self._read_assignments()
-            for ev in events:
-                summary = ev.get("SUMMARY", "").replace("\\,", ",")
-                due_raw = ev.get("DTEND") or ev.get("DTSTART") or ""
-                due_formatted = due_raw
-                if len(due_raw) >= 8:
-                    due_formatted = f"{due_raw[:4]}-{due_raw[4:6]}-{due_raw[6:8]}"
-                    if "T" in due_raw and len(due_raw) >= 15:
-                        t_part = due_raw.split("T")[1][:6]
-                        due_formatted += f" {t_part[:2]}:{t_part[2:4]}"
-                
-                # Check duplicate
-                if not any(a.get("title") == summary for a in items):
-                    self.add_assignment(
-                        title=summary,
-                        course="Google Classroom",
-                        due_date=due_formatted,
-                        priority="high",
-                        source="Google Classroom Feed"
-                    )
-                    added_count += 1
-
-            return {"success": True, "events_found": len(events), "added": added_count}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
     def format_academic_summary(self) -> str:
         assignments = self.list_assignments(status="pending")
         if not assignments:
