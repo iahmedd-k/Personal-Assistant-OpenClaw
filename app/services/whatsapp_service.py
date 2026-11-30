@@ -327,12 +327,6 @@ class WhatsAppService:
             raise RuntimeError(result.get("error") or "WhatsApp bridge could not send the message.")
         return result
 
-    def simulate_qr_generation(self) -> Dict[str, Any]:
-        """Test helper to generate pairing QR code."""
-        sample_pairing_data = f"OPENCLAW-WHATSAPP-SESSION-{datetime.now().strftime('%Y%m%d%H%M%S')}-PAIRING-KEY"
-        self.set_pairing_qr(sample_pairing_data)
-        return self.get_status()
-
     async def handle_incoming_message(self, sender: str, text: str, message_id: Optional[str] = None) -> Dict[str, Any]:
         """Processes an incoming WhatsApp message and produces a response via Groq."""
         sender = sender.strip()

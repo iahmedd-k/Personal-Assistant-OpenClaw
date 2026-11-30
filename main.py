@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.routers import chat, whatsapp, openclaw, tools, email, academic, expense, notify
+from app.routers import chat, whatsapp, tools, email, academic, expense, notify
 
 
 @asynccontextmanager
@@ -48,7 +48,6 @@ app.add_middleware(
 # Include API Routers
 app.include_router(chat.router)
 app.include_router(whatsapp.router)
-app.include_router(openclaw.router)
 app.include_router(tools.router)
 app.include_router(email.router)
 app.include_router(academic.router)
@@ -73,7 +72,6 @@ async def root():
             "academic": "/api/academic",
             "email": "/api/email",
             "tools": "/api/tools",
-            "openclaw": "/api/openclaw",
             "notify": "/api/notify"
         }
     }

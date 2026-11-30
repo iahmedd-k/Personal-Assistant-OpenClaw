@@ -131,7 +131,6 @@ assistant/
 │   │   ├── alert_service.py   # Class alerts, daily briefings, and habit reminders
 │   │   ├── habit_service.py   # Daily habit tracking, streaks, and schedules
 │   │   ├── memory_service.py  # Persistent notes, tasks, goals, & pending actions
-│   │   └── openclaw_service.py# OpenClaw tool registry & gateway manager
 │   └── routers/
 │       ├── chat.py            # /api/chat endpoints
 │       ├── whatsapp.py        # /api/whatsapp/* webhook & status
@@ -139,8 +138,7 @@ assistant/
 │       ├── email.py           # /api/email/* inbox & cookies
 │       ├── academic.py        # /api/academic/* assignments
 │       ├── notify.py          # /api/notify external alert forwarding
-│       ├── tools.py           # /api/tools/* notes & tasks
-│       └── openclaw.py        # /api/openclaw/* gateway status
+│       └── tools.py           # /api/tools/* notes & tasks
 ├── data/                      # Active storage ledgers & credentials
 │   ├── class_schedule.json    # Air University BSCS-VII-A schedule
 │   ├── gmail_cookies.json     # AU Google session cookies (SID, HSID, etc.)

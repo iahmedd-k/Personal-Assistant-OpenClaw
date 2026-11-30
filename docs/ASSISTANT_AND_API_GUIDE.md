@@ -52,8 +52,8 @@ flowchart LR
 6. **Academic, Habits, Notes & Alerts (`academic_service.py`, `habit_service.py`, `memory_service.py`, `alert_service.py`)**
    - Manages class timetables, assignments, daily habits/streaks, personal notes/tasks/goals, and scheduled morning/night briefings.
 
-7. **OpenClaw Gateway (`app/services/openclaw_service.py`)**
-   - Manages OpenClaw configuration and gateway process status.
+7. **Direct Headless Execution**
+   - The assistant runs directly on FastAPI + the Baileys bridge without requiring an external OpenClaw CLI process.
 
 ---
 
@@ -200,13 +200,3 @@ Forwards alerts or messages from other local services/scripts directly to the ow
 | `GET` | `/api/tools/goals` | Lists long-term goals. |
 | `POST` | `/api/tools/goals` | Adds a goal. |
 | `GET` | `/api/tools/schedule` | Returns today's class schedule. |
-
----
-
-### OpenClaw (`/api/openclaw` — `app/routers/openclaw.py`)
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/openclaw/status` | Returns OpenClaw gateway status. |
-| `GET` | `/api/openclaw/config` | Returns OpenClaw configuration. |
-| `POST` | `/api/openclaw/gateway/start` | Starts the OpenClaw gateway. |
-| `POST` | `/api/openclaw/gateway/stop` | Stops the OpenClaw gateway. |

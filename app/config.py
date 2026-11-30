@@ -39,9 +39,6 @@ class Settings:
     WHATSAPP_OWNER_ID: str = os.getenv("WHATSAPP_OWNER_ID", "")
     NOTIFY_SECRET: str = os.getenv("NOTIFY_SECRET", "")
 
-    # OpenClaw Settings
-    OPENCLAW_CONFIG_PATH: str = os.getenv("OPENCLAW_CONFIG_PATH", "openclaw.json")
-    OPENCLAW_GATEWAY_PORT: int = int(os.getenv("OPENCLAW_GATEWAY_PORT", "18789"))
     DATA_DIR: Path = Path(__file__).resolve().parent.parent / "data"
 
 settings = Settings()

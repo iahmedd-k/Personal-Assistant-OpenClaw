@@ -27,7 +27,7 @@ class EmailService:
             default_config = {
                 "host": os.getenv("EMAIL_HOST", "imap.gmail.com"),
                 "port": int(os.getenv("EMAIL_PORT", "993")),
-                "username": os.getenv("EMAIL_USER", "232530@students.au.edu.pk"),
+                "username": os.getenv("EMAIL_USER", ""),
                 "password": os.getenv("EMAIL_PASS", ""),
                 "use_ssl": os.getenv("EMAIL_SSL", "true").lower() == "true",
                 "connected": self.cookies_file.exists()
@@ -54,10 +54,10 @@ class EmailService:
             if self.cookies_file.exists():
                 cfg["connected"] = True
                 cfg["auth_method"] = "Google Session Cookies (Atom Feed)"
-                cfg["username"] = "232530@students.au.edu.pk"
+                cfg["username"] = cfg.get("username") or os.getenv("EMAIL_USER", "")
             return cfg
         except Exception:
-            return {"host": "imap.gmail.com", "port": 993, "username": "232530@students.au.edu.pk", "connected": self.cookies_file.exists()}
+            return {"host": "imap.gmail.com", "port": 993, "username": os.getenv("EMAIL_USER", ""), "connected": self.cookies_file.exists()}
 
     def update_config(self, host: str, port: int, username: str, password: str, use_ssl: bool = True) -> Dict[str, Any]:
         cfg = {
@@ -140,7 +140,7 @@ class EmailService:
                 return {
                     "configured": True,
                     "status": "connected",
-                    "email": "232530@students.au.edu.pk",
+                    "email": os.getenv("EMAIL_USER", ""),
                     "unread_count": unread_count,
                     "days_remaining": days_remaining,
                     "has_sid": has_sid,
@@ -152,7 +152,7 @@ class EmailService:
                 return {
                     "configured": True,
                     "status": "expired",
-                    "email": "232530@students.au.edu.pk",
+                    "email": os.getenv("EMAIL_USER", ""),
                     "unread_count": 0,
                     "days_remaining": days_remaining,
                     "has_sid": has_sid,
@@ -266,7 +266,7 @@ class EmailService:
 
                 return {
                     "success": True,
-                    "message": f"Verified successfully! Connected to 232530@students.au.edu.pk ({unread} unread emails).",
+                    "message": f"Verified successfully! Connected to {os.getenv('EMAIL_USER', 'configured email')} ({unread} unread emails).",
                     "unread_count": unread,
                     "total_cookies": len(parsed_cookies)
                 }
